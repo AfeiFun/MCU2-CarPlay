@@ -5,6 +5,8 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# No paths of the building computer in the binaries
+add_compile_options(-ffile-prefix-map=${CMAKE_SOURCE_DIR}/=)
 
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)

@@ -1,0 +1,103 @@
+#!/bin/sh
+# Car-side launcher for native Tesla MCU2 CarPlay (carplayd)
+# - Copies binary & MFi credentials from persistent /home/thirdparty/carplay (noexec)
+#   to executable /run/thirdparty/carplay (tmpfs)
+# - Ensures native tesla.carplay menu icon bind-mount is active
+# - Pins carplayd strictly to CPU 0,2,3 (NEVER touches isolcpus=1 used by audiod)
+#
+# Usage:
+#   sh /home/thirdparty/carplay/scripts/start-carplay.sh [--refresh-icon] [--audio-mode media1|media0] [--debug]
+
+set -eu
+
+PERSIST="/home/thirdparty/carplay"
+RUN="/run/thirdparty/carplay"
+PIDFILE="$RUN/carplayd.pid"
+LOGFILE="$RUN/carplayd.log"
+
+REFRESH_ICON=0
+EXTRA_ARGS=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --refresh-icon) REFRESH_ICON=1 ;;
+        *) EXTRA_ARGS="$EXTRA_ARGS $1" ;;
+    esac
+    shift
+done
+
+# 1. Stop any existing carplayd cleanly
+if [ -f "$PIDFILE" ]; then
+    OLD_PID=$(cat "$PIDFILE" 2>/dev/null || true)
+    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+        echo "[carplay] Stopping previous carplayd (PID=$OLD_PID)..."
+        kill -TERM "$OLD_PID" 2>/dev/null || true
+        # Wireless has an access point and firewall rules to take down: normally a second or two.
+        n=0
+        while kill -0 "$OLD_PID" 2>/dev/null && [ "$n" -lt 40 ]; do
+            n=$((n + 1))
+            sleep 0.3
+        done
+        kill -KILL "$OLD_PID" 2>/dev/null || true
+    fi
+    rm -f "$PIDFILE"
+fi
+
+# 1b. Wireless CarPlay needs the BSA Data Gateway seccomp overlay (deploy/bsa-kafel-overlay/).
+#     Applying it restarts the car's Bluetooth, so carplayd does that itself, and only when the
+#     connection mode allows wireless.
+if [ -f "$PERSIST/scripts/bsa-dg-overlay.sh" ]; then
+    EXTRA_ARGS="--bt-overlay $PERSIST/scripts/bsa-dg-overlay.sh $EXTRA_ARGS"
+fi
+
+# 2. Ensure native CarPlay icon is mounted
+if [ "$REFRESH_ICON" -eq 1 ] || [ ! -d "/usr/tesla/UI/assets/web-apps/tesla.carplay" ]; then
+    sh "$PERSIST/scripts/mount-webapp.sh" mount
+fi
+
+# 3. Stage executable binaries and MFi credentials into tmpfs /run/thirdparty/carplay
+mkdir -p "$RUN/mfi" "$PERSIST/state/pairings"
+chmod 755 "$RUN"
+chmod 700 "$RUN/mfi" "$PERSIST/state" "$PERSIST/state/pairings"
+cp -f "$PERSIST/bin/carplayd" "$RUN/carplayd"
+chmod 755 "$RUN/carplayd"
+if [ -f "$PERSIST/bin/carplay-shell" ]; then
+    cp -f "$PERSIST/bin/carplay-shell" "$RUN/carplay-shell"
+    chmod 755 "$RUN/carplay-shell"
+fi
+cp -f "$PERSIST/mfi/certificate.p7b" "$RUN/mfi/certificate.p7b"
+cp -f "$PERSIST/mfi/identity.pk8" "$RUN/mfi/identity.pk8"
+chmod 600 "$RUN/mfi/identity.pk8"
+
+# 4. Launch carplayd pinned to CPU 0,2,3 (isolcpus=1 untouched) and OUTSIDE /udevd memcg!
+export DISPLAY=":0"
+export MESA_SHADER_CACHE_DISABLE="true"
+if [ -f "/home/tesla/.Xauthority" ]; then
+    export XAUTHORITY="/home/tesla/.Xauthority"
+fi
+
+: > "$LOGFILE"
+# Move new session leader out of /udevd (200MB memcg) into root memory cgroup
+# and reset inherited sshd nice (+10) back to normal priority (0) before exec
+setsid sh -c '
+    echo $$ > /sys/fs/cgroup/memory/tasks 2>/dev/null || true
+    renice -n 0 $$ >/dev/null 2>&1 || true
+    exec taskset -c 0,2,3 "$@"
+' carplayd-launcher "$RUN/carplayd" \
+    --mfi-dir "$RUN/mfi" \
+    --state-dir "$PERSIST/state" \
+    --geom-file "/opt/games/run/i2v/chromium.touch-WebApp.tesla.carplay-cid.geometry" \
+    --touch-dev "/dev/input/event1" \
+    --font "/usr/share/fonts/noto/NotoSansCJKsc-Regular.otf" \
+    $EXTRA_ARGS </dev/null >>"$LOGFILE" 2>&1 &
+
+NEW_PID=$!
+echo "$NEW_PID" > "$PIDFILE"
+sleep 1
+if kill -0 "$NEW_PID" 2>/dev/null; then
+    echo "[carplay] STARTED carplayd PID=$NEW_PID (log: $LOGFILE)"
+    head -n 20 "$LOGFILE"
+else
+    echo "[carplay] FAILED to start carplayd!" >&2
+    cat "$LOGFILE" >&2
+    exit 1
+fi

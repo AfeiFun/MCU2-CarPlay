@@ -1,0 +1,227 @@
+#pragma once
+
+#include "airplay/hid.h"
+#include "common/link_phase.h"
+#include "config/phone_book.h"
+#include "config/settings.h"
+#include "ui/canvas.h"
+
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace carplay {
+
+enum class ApplyResult { Failed, Saved, Applied, Restarting };
+
+struct UiActions {
+    // Persist the settings and, if a phone is connected, reconnect it with them.
+    std::function<ApplyResult(const Settings&)> apply;
+    // Empty = keep that pairing.
+    std::function<void(const std::string& wired_id, const std::string& wireless_id)> forget_phone;
+    // Make the car visible to a new wireless phone, or stop that.
+    std::function<void(bool on)> pair_wireless;
+};
+
+// Waiting page and settings drawer: state, layout, touch handling and drawing (into memory;
+// UiCompositor puts the result on screen). State setters and on_touch may be called from any
+// thread; prepare() belongs to the render thread.
+class AppUi {
+public:
+    enum class Page {
+        WaitingUsb, WaitingTrust, Connecting, Applying, Failed,
+        WaitingAny,         // the cable or the paired phone over the air, whichever comes first
+        WirelessNoPhone,    // wireless is on, but there is no phone for it yet
+        WirelessPairing,
+        WirelessConnecting,
+        WirelessUnavailable,
+    };
+    enum class Hit {
+        None, OpenSettings, Done, Connection, Size, Fps, Codec, PairWireless, TogglePhone,
+        ForgetWired, ForgetWireless, ForgetAll, // index = phone
+        ToggleAdvanced, BgRender, MediaPanel, ToggleStatus, Apply
+    };
+
+    struct HitBox {
+        RectF rect;
+        Hit id = Hit::None;
+        int index = 0;
+        bool scrolls = false; // moves with the drawer's content
+    };
+
+    struct Dot {
+        float x = 0, y = 0, radius = 0;
+        Color color;
+        float ring = 0;    // stroke width; 0 = filled
+        float stretch = 0; // half length added to the left and right: a pill instead of a circle
+    };
+
+    // What to put on screen this frame, bottom to top. Canvases stay valid until the next call.
+    struct Frame {
+        const Canvas* page = nullptr; // full window, opaque; null while video is showing
+        bool page_changed = false;
+        Page page_kind = Page::WaitingUsb;
+        std::vector<Dot> dots; // animated accents and press feedback on the page, window pixels
+        float dim = 0;         // black veil over everything left of/behind the drawer
+        const Canvas* panel = nullptr;
+        bool panel_changed = false;
+        RectF panel_rect; // window pixels, includes the slide animation
+    };
+
+    AppUi(std::string font_path, UiActions actions);
+
+    void set_saved_settings(const Settings& s);
+    void set_phase(LinkPhase p); // the cable
+    void set_wireless(const WirelessStatus& s);
+    // The ids of the pairings in use right now: the phone on the cable, and the one connected (or
+    // being connected) over the air. Those cannot be forgotten.
+    void set_phones(std::vector<PairedPhone> phones, std::string wired_in_use, std::string wireless_in_use = "");
+    void set_session(bool active, const std::string& phone_name, int fps, LinkKind link = LinkKind::Wired);
+    void set_video_info(const std::string& codec);
+    void set_in_call(bool in_call);
+    void show_notice(std::string text); // for a moment, at the foot of the drawer
+
+    void open_panel();
+    void close_panel();
+    // True while touches belong to our UI instead of the phone.
+    bool wants_touch() const;
+    // Contacts in view-area pixels, as produced by TouchInput. Empty = gesture cancelled.
+    void on_touch(const std::vector<HidTouchContact>& contacts);
+
+    Frame prepare(int win_w, int win_h, bool has_video, uint64_t now_ms);
+
+    std::vector<HitBox> hit_boxes_for_test() const; // window pixels
+
+private:
+    struct PageView {
+        int w = 0, h = 0;
+        Page page = Page::WaitingUsb;
+        WirelessStatus pairing;  // only filled in for WirelessPairing
+        bool first_time = false; // no phone has been connected by cable yet: explain it
+        std::string notice;
+        bool operator==(const PageView& o) const {
+            return w == o.w && h == o.h && page == o.page && pairing == o.pairing &&
+                   first_time == o.first_time && notice == o.notice;
+        }
+    };
+    struct PanelView {
+        int w = 0, h = 0;
+        Settings draft;
+        std::vector<PairedPhone> phones;
+        std::string wired_in_use, wireless_in_use;
+        std::string expanded; // key of the opened phone
+        Hit confirm = Hit::None; // which of its buttons was tapped once
+        bool guide_open = false;
+        WirelessStatus wireless;
+        LinkKind session = LinkKind::None;
+        Hit pressed = Hit::None;
+        int pressed_index = 0;
+        int scroll = 0;
+        bool advanced_open = false;
+        bool status_open = false;
+        bool can_apply = false;
+        std::string hint;
+        std::vector<std::pair<std::string, std::string>> status;
+        bool operator==(const PanelView& o) const {
+            return w == o.w && h == o.h && draft == o.draft && phones == o.phones &&
+                   wireless == o.wireless && session == o.session && guide_open == o.guide_open &&
+                   wired_in_use == o.wired_in_use && wireless_in_use == o.wireless_in_use &&
+                   expanded == o.expanded && confirm == o.confirm &&
+                   pressed == o.pressed && pressed_index == o.pressed_index &&
+                   scroll == o.scroll && advanced_open == o.advanced_open &&
+                   status_open == o.status_open && can_apply == o.can_apply &&
+                   hint == o.hint && status == o.status;
+        }
+    };
+
+    Page current_page_locked(uint64_t now) const;
+    PanelView panel_view_locked(int w, int h, uint64_t now) const;
+    std::string hint_locked(uint64_t now) const;
+    bool interrupts_locked() const; // applying the draft breaks off what is running
+    bool phone_connected_locked() const { return !wired_in_use_.empty() || !wireless_in_use_.empty(); }
+    void press_locked(float x, float y);
+    void move_locked(float x, float y);
+    const HitBox* find_hit_locked(float x, float y) const;
+    void close_locked();
+
+    struct PanelLayout {
+        std::vector<HitBox> hits;
+        RectF body;
+        float content_h = 0;
+        float phone_bottom = 0, advanced_bottom = 0; // of the opened cards
+    };
+    // A numbered guide; `active` is the step to do now, earlier ones are ticked off.
+    struct Steps {
+        std::vector<std::string> text;
+        int active = 0;
+        std::string note;
+    };
+    static Steps cable_steps(int active);
+    static Steps pairing_steps(const WirelessStatus& s);
+    float draw_steps(Canvas* c, const Steps& steps, float x, float y, float w, float size); // returns the height
+    std::vector<HitBox> draw_page(const PageView& v, std::vector<Dot>& anchors); // returns the buttons
+    PanelLayout draw_panel(const PanelView& v);
+    void animate_dots(Page page, uint64_t now, std::vector<Dot>& out) const;
+
+    Font font_; // render thread only
+    UiActions actions_;
+
+    mutable std::mutex mu_;
+    // Model
+    Settings saved_;
+    Settings draft_;
+    LinkPhase phase_ = LinkPhase::WaitingUsb;
+    WirelessStatus wireless_;
+    uint64_t phase_since_ = 0;
+    std::vector<PairedPhone> phones_;
+    std::string wired_in_use_, wireless_in_use_;
+    bool session_active_ = false;
+    LinkKind session_link_ = LinkKind::None;
+    std::string session_phone_;
+    int session_fps_ = 0;
+    std::string session_codec_;
+    bool in_call_ = false;
+    bool applying_ = false;
+    bool applying_gap_seen_ = false;
+    uint64_t applying_since_ = 0;
+    LinkKind applying_link_ = LinkKind::None; // what is being reconnected
+    std::string notice_;
+    uint64_t notice_until_ = 0;
+    std::string expanded_;
+    Hit confirm_ = Hit::None;
+    uint64_t confirm_until_ = 0;
+    bool guide_open_ = false; // wireless was just switched on and there is no phone for it yet
+    bool advanced_open_ = false;
+    bool status_open_ = false;
+    // Drawer and gesture
+    bool panel_open_ = false;
+    bool page_visible_ = true;
+    float scroll_ = 0;
+    enum class ScrollTo { None, Phone, Advanced, End } scroll_to_ = ScrollTo::None;
+    bool touching_ = false;
+    bool dragging_ = false;
+    float down_x_ = 0, down_y_ = 0, last_x_ = 0, last_y_ = 0, scroll_at_down_ = 0;
+    Hit pressed_ = Hit::None;
+    int pressed_index_ = 0;
+    // Geometry of what is on screen
+    int win_w_ = 0, win_h_ = 0;
+    RectF panel_rect_, body_rect_;
+    float content_h_ = 0;
+    std::vector<HitBox> page_hits_;
+    std::vector<HitBox> panel_hits_;
+
+    // Render thread only
+    Canvas page_canvas_, panel_canvas_;
+    PageView drawn_page_;
+    PanelView drawn_panel_;
+    std::vector<Dot> dot_anchors_;
+    bool page_drawn_ = false, panel_drawn_ = false;
+    float panel_pos_ = 0; // 0 closed .. 1 open
+    uint64_t last_prepare_ = 0;
+    int seen_w_ = 0, seen_h_ = 0;
+    uint64_t size_since_ = 0;
+};
+
+} // namespace carplay

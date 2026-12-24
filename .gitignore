@@ -1,0 +1,21 @@
+/build/
+/build-*/
+
+# MFi credentials: never commit
+/identity/
+*.p7b
+*.pk8
+*.pem
+*.key
+
+# Pairing records and logs
+/state/
+*.log
+
+*.o
+*.a
+.DS_Store
+*.swp
+*~
+.vscode/
+.idea/

@@ -1,0 +1,74 @@
+#pragma once
+
+// Single source of truth for the CarPlay canvas, its view areas and the "display size" levels.
+// Used by the AirPlay /info declaration, the video crop and the touch mapping.
+
+namespace carplay {
+
+constexpr int kCanvasWidth = 1920;
+constexpr int kCanvasHeight = 1040; // exact multiple of 16 for H.264/HEVC (full height below 60px status bar)
+
+struct PixelSize {
+    int w = 0;
+    int h = 0;
+};
+
+enum ViewAreaIndex {
+    kViewAreaCard = 0,       // Tesla card without top bar (1180x1040+740+60)
+    kViewAreaMaximized = 1,  // Tesla maximized (1920x1040+0+60)
+    kViewAreaCardTopbar = 2, // Fallback card if the 60px top bar is present (1180x980+740+120)
+};
+
+constexpr int kViewAreaCount = 3;
+constexpr PixelSize kViewAreas[kViewAreaCount] = {
+    {1180, kCanvasHeight},
+    {kCanvasWidth, kCanvasHeight},
+    {1180, 980},
+};
+
+constexpr PixelSize view_area_size(int index) {
+    return kViewAreas[(index >= 0 && index < kViewAreaCount) ? index : 0];
+}
+
+constexpr int view_area_for_window(int w, int h) {
+    return (w >= 1500) ? kViewAreaMaximized : ((h <= 1000) ? kViewAreaCardTopbar : kViewAreaCard);
+}
+
+// Physical size declared for the whole canvas. The iPhone picks its icon/text scale from it:
+// the larger the declared screen, the smaller everything is drawn.
+struct PhysicalSizeMm {
+    int w = 0;
+    int h = 0;
+};
+
+// What the phone takes for a 1920 px wide picture (measured in cars). The limit applies to the whole
+// canvas, not to the card: at 976 mm the controls came out larger than on the largest level.
+constexpr int kMinCanvasMm = 200;
+constexpr int kMaxCanvasMm = 800;
+
+// Heights keep the canvas' aspect ratio.
+constexpr PhysicalSizeMm canvas_mm(int width) {
+    return {width, (width * kCanvasHeight + kCanvasWidth / 2) / kCanvasWidth};
+}
+
+constexpr int kDisplaySizeLevels = 5;
+constexpr int kDefaultDisplaySize = 3;
+constexpr PhysicalSizeMm kDisplaySizes[kDisplaySizeLevels] = {
+    canvas_mm(280), canvas_mm(330), canvas_mm(420), canvas_mm(570), canvas_mm(750),
+};
+
+constexpr bool display_sizes_valid() {
+    for (int i = 0; i < kDisplaySizeLevels; ++i) {
+        const int w = kDisplaySizes[i].w;
+        if (w < kMinCanvasMm || w > kMaxCanvasMm || w % 10 != 0) return false;
+        if (i > 0 && w <= kDisplaySizes[i - 1].w) return false;
+    }
+    return true;
+}
+static_assert(display_sizes_valid(), "levels must grow, in steps of 10 mm, within what the phone takes");
+
+constexpr PhysicalSizeMm display_size_mm(int level) {
+    return kDisplaySizes[(level >= 1 && level <= kDisplaySizeLevels) ? level - 1 : kDefaultDisplaySize - 1];
+}
+
+} // namespace carplay

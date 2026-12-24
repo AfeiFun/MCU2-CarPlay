@@ -1,0 +1,58 @@
+#pragma once
+
+#include "airplay/audio_stream.h"
+#include "audio/audio_mixer.h"
+
+#include <atomic>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace carplay {
+
+enum class AudioMode {
+    Media1, // Default: media1_out_loop + AudiodService "enable chromium1 cabin"
+    Media0, // Alternative: app_out_media + "enable teslabeats cabin"
+};
+
+class AudioEngine {
+public:
+    using MicPacketCb = std::function<void(const Ip6Endpoint& dst, Bytes packet)>;
+
+    explicit AudioEngine(AudioMode mode = AudioMode::Media1);
+    ~AudioEngine();
+
+    void set_mic_callback(MicPacketCb cb);
+    bool start();
+    void stop();
+
+    // Playback feed (thread-safe, called from AirPlay lwIP thread)
+    void on_audio_started(int stream_type, const AudioFormat& fmt);
+    void on_audio_payload(int stream_type, const AudioFormat& fmt, const uint8_t* data, size_t len);
+    void on_audio_stopped(int stream_type);
+
+    // On-demand microphone uplink (thread-safe)
+    void start_mic(const MicUplinkConfig& cfg);
+    void stop_mic();
+
+private:
+    void playback_loop();
+    void mic_loop(MicUplinkConfig cfg);
+    bool is_media1bridge_running() const;
+    void set_tesla_audio_route(bool enable);
+
+    AudioMode mode_;
+    AudioMixer mixer_;
+    MicPacketCb on_mic_packet_;
+
+    std::atomic<bool> stop_{false};
+    std::atomic<bool> route_enabled_{false};
+    std::thread playback_thread_;
+
+    std::mutex mic_mu_;
+    std::atomic<bool> mic_stop_{true};
+    std::thread mic_thread_;
+};
+
+} // namespace carplay

@@ -1,0 +1,161 @@
+#include "airplay/audio_stream.h"
+#include "airplay/hap_crypto.h"
+#include "common/log.h"
+
+#include <cstring>
+
+namespace carplay {
+
+namespace {
+constexpr const char* kTag = "audio-rx";
+constexpr size_t kRtpHdrLen = 12;
+constexpr size_t kTagLen = 16;
+constexpr size_t kNonceLen = 8;
+} // namespace
+
+AudioFormat AudioFormat::from_bits(uint64_t bits, int stream_type, const std::string& audio_type) {
+    AudioFormat f;
+    f.stream_type = stream_type;
+    f.audio_type = audio_type;
+    if (bits & (0x10000000ULL | 0x20000000ULL | 0x40000000ULL)) {
+        f.codec = AudioCodecKind::Opus;
+        f.sample_rate = 48000;
+        f.channels = 1;
+        return f;
+    }
+    if (bits & (0x400000ULL | 0x800000ULL)) {
+        f.codec = AudioCodecKind::AacLc;
+        f.sample_rate = (bits & 0x800000ULL) ? 48000 : 44100;
+        f.channels = 2;
+        return f;
+    }
+    f.codec = AudioCodecKind::Lpcm;
+    switch (bits) {
+        case 0x4ULL:    f.sample_rate = 8000;  f.channels = 1; break;
+        case 0x8ULL:    f.sample_rate = 8000;  f.channels = 2; break;
+        case 0x10ULL:   f.sample_rate = 16000; f.channels = 1; break;
+        case 0x20ULL:   f.sample_rate = 16000; f.channels = 2; break;
+        case 0x40ULL:   f.sample_rate = 24000; f.channels = 1; break;
+        case 0x80ULL:   f.sample_rate = 24000; f.channels = 2; break;
+        case 0x100ULL:  f.sample_rate = 32000; f.channels = 1; break;
+        case 0x200ULL:  f.sample_rate = 32000; f.channels = 2; break;
+        case 0x400ULL:  f.sample_rate = 44100; f.channels = 1; break;
+        case 0x800ULL:  f.sample_rate = 44100; f.channels = 2; break;
+        case 0x4000ULL: f.sample_rate = 48000; f.channels = 1; break;
+        case 0x8000ULL: f.sample_rate = 48000; f.channels = 2; break;
+        default:        f.sample_rate = 48000; f.channels = 2; break;
+    }
+    return f;
+}
+
+AudioStream::AudioStream(INetStack& stack, Bytes key32, AudioFormat fmt)
+    : stack_(stack), key_(std::move(key32)), fmt_(std::move(fmt)) {}
+
+AudioStream::~AudioStream() {
+    close();
+}
+
+std::pair<uint16_t, uint16_t> AudioStream::open(StartedCb on_started, PayloadCb on_payload) {
+    close();
+    on_started_ = std::move(on_started);
+    on_payload_ = std::move(on_payload);
+    started_ = false;
+    rx_ok_ = 0;
+    rx_err_ = 0;
+    rx_lost_ = 0;
+
+    data_sock_ = stack_.bind_udp(0, [this](const Ip6Endpoint& from, const uint8_t* data, size_t len) {
+        on_data_udp(from, data, len);
+    });
+    ctrl_sock_ = stack_.bind_udp(0, [](const Ip6Endpoint&, const uint8_t*, size_t) {
+        // Consume RTCP control datagrams
+    });
+    if (!data_sock_ || !ctrl_sock_) {
+        close();
+        return {0, 0};
+    }
+    return {data_sock_->local_port(), ctrl_sock_->local_port()};
+}
+
+void AudioStream::close() {
+    if (data_sock_ && rx_lost_ + rx_err_ > 0) {
+        LOGW(kTag, "audio type=%d ended: %llu packets, %llu lost, %llu not decrypted", fmt_.stream_type,
+             static_cast<unsigned long long>(rx_ok_), static_cast<unsigned long long>(rx_lost_),
+             static_cast<unsigned long long>(rx_err_));
+    }
+    if (data_sock_) { data_sock_->close_now(); data_sock_.reset(); }
+    if (ctrl_sock_) { ctrl_sock_->close_now(); ctrl_sock_.reset(); }
+}
+
+void AudioStream::on_data_udp(const Ip6Endpoint&, const uint8_t* wire, size_t len) {
+    if (len < kRtpHdrLen + kTagLen + kNonceLen) return;
+    size_t sealed_len = len - kRtpHdrLen - kNonceLen;
+    const uint8_t* aad = wire + 4; // timestamp + SSRC (8 bytes)
+    Bytes nonce(12, 0);
+    std::memcpy(nonce.data() + 4, wire + len - kNonceLen, kNonceLen);
+    uint32_t sample = read_u32_be(wire + 4);
+    const uint16_t seq = read_u16_be(wire + 2);
+    const uint16_t gap = static_cast<uint16_t>(seq - next_seq_);
+    if (rx_ok_ > 0 && gap < 0x8000) rx_lost_ += gap;
+    if (rx_ok_ == 0 || gap < 0x8000) next_seq_ = static_cast<uint16_t>(seq + 1);
+
+    auto plain = chacha_open(key_, nonce, wire + kRtpHdrLen, sealed_len, aad, 8);
+    if (!plain) {
+        if (++rx_err_ == 1) {
+            LOGW(kTag, "audio type=%d decrypt failed len=%zu", fmt_.stream_type, len);
+        }
+        return;
+    }
+    if (++rx_ok_ <= 2) {
+        LOGI(kTag, "audio type=%d (%s) pkt=%llu payload=%zuB rate=%d ch=%d",
+             fmt_.stream_type, fmt_.audio_type.c_str(),
+             static_cast<unsigned long long>(rx_ok_), plain->size(),
+             fmt_.sample_rate, fmt_.channels);
+    }
+    if (!started_) {
+        started_ = true;
+        if (on_started_) on_started_(sample);
+    }
+    if (on_payload_) on_payload_(plain->data(), plain->size(), sample);
+}
+
+// --- MicPacketizer ---
+
+MicPacketizer::MicPacketizer(Bytes key32, uint8_t payload_type)
+    : key_(std::move(key32)), pt_(payload_type) {}
+
+Bytes MicPacketizer::seal(const uint8_t* payload, size_t len, uint32_t rtp_samples) {
+    uint8_t hdr[kRtpHdrLen] = {0};
+    hdr[0] = 0x80;
+    hdr[1] = static_cast<uint8_t>(pt_ & 0x7f);
+    write_u16_be(hdr + 2, seq_);
+    write_u32_be(hdr + 4, ts_);
+
+    Bytes nonce = hap_nonce_u64(nonce_);
+    Bytes sealed = chacha_seal(key_, nonce, payload, len, hdr + 4, 8);
+
+    Bytes pkt;
+    pkt.reserve(kRtpHdrLen + sealed.size() + kNonceLen);
+    append_bytes(pkt, hdr, kRtpHdrLen);
+    append_bytes(pkt, sealed);
+    uint8_t ntail[8];
+    write_u64_le(ntail, nonce_);
+    append_bytes(pkt, ntail, 8);
+
+    seq_ = static_cast<uint16_t>((seq_ + 1) & 0xffff);
+    ts_ += rtp_samples;
+    nonce_++;
+    return pkt;
+}
+
+Bytes MicPacketizer::swap_pcm_le_to_be(const int16_t* samples, size_t count) {
+    Bytes out(count * 2);
+    for (size_t i = 0; i < count; ++i) {
+        uint16_t v = static_cast<uint16_t>(samples[i]);
+        out[i * 2] = static_cast<uint8_t>((v >> 8) & 0xff);
+        out[i * 2 + 1] = static_cast<uint8_t>(v & 0xff);
+    }
+    return out;
+}
+
+} // namespace carplay

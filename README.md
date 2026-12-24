@@ -11,6 +11,16 @@
 > [!WARNING]
 > 这是个人实验项目，与 Apple、Tesla 无关，未经任何认证。它以 root 身份运行在车机上，可能影响中控、蓝牙和音频，也可能影响保修。请只在停车时安装和调试，风险自负。
 
+## 项目状态
+
+当前是**非正式版本（0.9.0）**。主程序的有线和无线连接在我自己的车上用过，但这个整理后的版本和安装包还没有做过完整的实车验证。
+
+这个项目是我为自己的车做的，分享出来供有需要的人参考：
+
+- **新功能**：除非我自己用得上，否则不会再开发，功能需求一般不会处理。
+- **Bug**：明显的问题欢迎提 [issue](https://github.com/DooperJ/MCU2-CarPlay/issues)，我会尽量修复。请附上车型、固件版本、有线还是无线、复现步骤和[调试日志](#常见问题)。我只有一台车，其他车型和固件上的问题可能无法复现。
+- **自己修改**：欢迎 fork，按 GPL-3.0 自由修改和发布。
+
 ## 开始之前
 
 缺少任何一项都无法使用：
@@ -39,13 +49,13 @@
 
 ## 安装
 
-下面的命令在 Windows（PowerShell）、macOS 和 Linux 上都一样。把 `<车机地址>` 换成你的，`1.1.0` 换成实际下载的版本。
+下面的命令在 Windows（PowerShell）、macOS 和 Linux 上都一样。把 `<车机地址>` 换成你的，`0.9.0` 换成实际下载的版本。
 
 ### 1. 准备三个文件
 
 放在电脑的同一个文件夹里：
 
-- `MCU2-CarPlay-1.1.0.tar.gz`：从本仓库的 **Releases** 页面下载，不用解压
+- `MCU2-CarPlay-0.9.0.tar.gz`：从 [Releases](https://github.com/DooperJ/MCU2-CarPlay/releases) 页面下载，不用解压
 - `certificate.p7b`：你的 MFi 配件证书，见 [MFi 证书](#mfi-证书)
 - `identity.pk8`：对应的私钥
 
@@ -55,7 +65,7 @@
 
 ```sh
 ssh root@<车机地址> "mkdir -p /tmp/carplay && chmod 700 /tmp/carplay"
-scp MCU2-CarPlay-1.1.0.tar.gz certificate.p7b identity.pk8 root@<车机地址>:/tmp/carplay/
+scp MCU2-CarPlay-0.9.0.tar.gz certificate.p7b identity.pk8 root@<车机地址>:/tmp/carplay/
 ```
 
 如果 `scp` 报 `subsystem request failed`，改用 `scp -O` 再试。
@@ -66,7 +76,7 @@ scp MCU2-CarPlay-1.1.0.tar.gz certificate.p7b identity.pk8 root@<车机地址>:/
 
 ```sh
 cd /tmp/carplay
-tar -xzf MCU2-CarPlay-1.1.0.tar.gz
+tar -xzf MCU2-CarPlay-0.9.0.tar.gz
 sh MCU2-CarPlay/install.sh
 sh /home/thirdparty/carplay/scripts/start-carplay.sh
 ```
@@ -193,7 +203,7 @@ ctest --test-dir build --output-on-failure   # 不需要证书和车机
 - `./deploy/package.sh` 生成与 Releases 相同结构的安装包，放在 `dist/`，再按上文安装。
 - `./deploy/install-to-car.sh root@<车机地址>` 直接传到车上，只传有变化的文件，支持断点续传，适合反复调试。需要 SSH 密钥登录，并把证书放在 `identity/offline-mfi/`（已被 `.gitignore` 忽略）。网络很慢时可以限速，例如 `BWLIMIT=40`（KB/s）。
 
-发布新版本：修改 `CMakeLists.txt` 里的版本号，提交后推送同名标签（例如 `v1.1.0`），GitHub Actions 会自动编译、测试并发布安装包。
+发布新版本：修改 `CMakeLists.txt` 里的版本号，提交后推送同名标签（例如 `v0.9.0`），GitHub Actions 会自动编译、测试并发布安装包。
 
 ## 目录
 
@@ -218,4 +228,5 @@ A native CarPlay receiver that runs directly on the Tesla Model 3 Intel MCU2 hea
 - **Install:** copy the package from Releases together with `certificate.p7b` and `identity.pk8` into `/tmp/carplay/` on the car, unpack it there, then run `sh MCU2-CarPlay/install.sh` and `sh /home/thirdparty/carplay/scripts/start-carplay.sh`. Run the latter again after every reboot of the head unit.
 - **Building from source** is optional and needs Ubuntu 24.04, because the program links against the libraries on the car.
 - **Wireless** relaxes the seccomp sandbox of the car's Bluetooth service at runtime. The patch is applied automatically when wireless is enabled, has no automatic rollback, and is undone by `bsa-dg-overlay.sh revert` or a reboot.
+- **Status:** unofficial 0.9.0 pre-release; this package has not been fully verified in a car. No new features are planned unless I need them myself. Reports of clear bugs are welcome, and so are forks.
 - Personal experiment, not affiliated with Apple or Tesla. Use at your own risk, and only while parked.

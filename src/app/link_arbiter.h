@@ -12,7 +12,7 @@ namespace carplay {
 // straight to the cable may ignore the cable's CarPlay invitation while its wireless session is still
 // up, so wireless gives way as soon as a phone is plugged in, not only once CarPlay runs there. It
 // comes back when the phone is unplugged, or when the cable does not lead to CarPlay (not trusted,
-// failed, just charging). Thread-safe; no clock of its own.
+// failed, blocked, just charging). Thread-safe; no clock of its own.
 class LinkArbiter {
 public:
     enum class Permit {
@@ -53,7 +53,7 @@ public:
         if (!attached_ || p == phase_) return;
         phase_ = p;
         if (p == LinkPhase::Connecting) hold_until_ = now + kCableWaitMs; // e.g. "Trust" was tapped
-        if (p == LinkPhase::Failed) hold_until_ = 0;
+        if (p == LinkPhase::Failed || p == LinkPhase::Blocked) hold_until_ = 0;
     }
     void cable_session(bool active, uint64_t now) {
         std::lock_guard<std::mutex> lk(mu_);

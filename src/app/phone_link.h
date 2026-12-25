@@ -29,6 +29,11 @@ public:
         std::string airplay_source_version;
         std::function<bool()> carplay_active;
         std::function<void()> before_start; // optional; may block, on the link's own thread
+        // Optional: may CarPlay start with this phone? While not, LinkPhase::Blocked is reported and
+        // still_blocked asked every second; CarPlay goes on by itself afterwards.
+        std::function<bool(const std::string& bt_address)> admit;
+        std::function<bool()> still_blocked;
+        std::function<void()> on_unblocked;
     };
     using SendFn = std::function<bool(const uint8_t* data, size_t len)>;
     using PhaseCb = std::function<void(LinkPhase)>;
@@ -50,6 +55,7 @@ public:
 
 private:
     void run(std::shared_ptr<UsbmuxHost> mux, UsbDeviceInfo info, Params params);
+    bool wait_unblocked(UsbmuxHost& mux, const Params& params);
     bool run_iap2(UsbmuxHost& mux, const UsbDeviceInfo& info, const Params& params, bool again);
     void report(LinkPhase p); // dropped once cancelled
 

@@ -93,6 +93,9 @@ public:
     void stop_listening();
     void poll_timers(uint64_t now_ms);
     void update_device_id(const std::string& mac);
+    // The car's own Bluetooth address: how the phone knows that the hands-free device it is paired with
+    // and this CarPlay receiver are one car, and so where to put a call.
+    void update_bluetooth_id(const std::string& address);
     // Display options are part of /info, so they take effect with the next session.
     void configure_display(PhysicalSizeMm size, int fps, bool hevc);
     PlistValue build_info_plist() const;
@@ -148,6 +151,7 @@ private:
     std::shared_ptr<ITcpConn> event_conn_;
     std::shared_ptr<IUdpSocket> keepalive_sock_;
     std::shared_ptr<IUdpSocket> mic_tx_sock_;
+    int mic_send_failures_ = 0;
 
     std::unique_ptr<PairSetup> pair_setup_;
     std::unique_ptr<PairVerify> pair_verify_;

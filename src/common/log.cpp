@@ -4,13 +4,17 @@
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>
+#include <fcntl.h>
 #include <mutex>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace carplay {
 
 namespace {
-std::atomic<int> g_level{static_cast<int>(LogLevel::Warn)};
+std::atomic<int> g_level{static_cast<int>(LogLevel::Info)};
 std::mutex g_log_mu;
+size_t g_limit = 0;
 uint64_t g_start_ms = 0;
 
 uint64_t mono_ms_raw() {
@@ -19,7 +23,30 @@ uint64_t mono_ms_raw() {
     return static_cast<uint64_t>(ts.tv_sec) * 1000ULL +
            static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
 }
+
+void rotate_locked() {
+    struct stat st{};
+    if (g_limit == 0 || ::fstat(STDERR_FILENO, &st) != 0 || !S_ISREG(st.st_mode) ||
+        static_cast<size_t>(st.st_size) <= g_limit) return;
+    char path[512];
+    const ssize_t n = ::readlink("/proc/self/fd/2", path, sizeof(path) - 1);
+    if (n <= 0) return;
+    path[n] = 0;
+    const std::string file = path;
+    if (::access(path, F_OK) != 0) return; // deleted meanwhile
+    std::rename((file + ".1").c_str(), (file + ".2").c_str());
+    if (std::rename(path, (file + ".1").c_str()) != 0) return;
+    const int fd = ::open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    ::dup2(fd, STDERR_FILENO);
+    ::close(fd);
+}
 } // namespace
+
+void set_log_limit(size_t max_bytes) {
+    std::lock_guard<std::mutex> lk(g_log_mu);
+    g_limit = max_bytes;
+}
 
 void set_log_level(LogLevel level) {
     g_level.store(static_cast<int>(level), std::memory_order_relaxed);
@@ -67,8 +94,16 @@ void log_msg(LogLevel level, const char* tag, const char* fmt, ...) {
     uint64_t ms = mono_ms_raw();
     if (g_start_ms == 0) g_start_ms = ms;
     double elapsed = static_cast<double>(ms - g_start_ms) / 1000.0;
-    std::fprintf(stderr, "[%8.3f] %s/%-10s %s\n", elapsed, lvl, tag, body);
+    // The time of day as in the car's own logs, to lay them side by side.
+    struct timespec wall{};
+    clock_gettime(CLOCK_REALTIME, &wall);
+    struct tm tm{};
+    localtime_r(&wall.tv_sec, &tm);
+    char day[32];
+    std::strftime(day, sizeof(day), "%m-%d_%H:%M:%S", &tm);
+    std::fprintf(stderr, "%s.%03ld [%8.3f] %s/%-10s %s\n", day, wall.tv_nsec / 1000000L, elapsed, lvl, tag, body);
     std::fflush(stderr);
+    rotate_locked();
 }
 
 std::string hex_encode(const uint8_t* data, size_t len, size_t max_bytes) {

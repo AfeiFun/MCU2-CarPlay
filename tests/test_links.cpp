@@ -11,6 +11,7 @@
 #include "common/log.h"
 #include "common/tlv8.h"
 #include "net/posix_stack.h"
+#include "tesla/factory_bluetooth.h"
 #include "wireless/iap2_wireless.h"
 
 #include <arpa/inet.h>
@@ -58,6 +59,15 @@ void test_arbiter() {
     CHECK(a.wireless(4000) == P::Hold);
     a.cable_phase(LinkPhase::Connecting, 4500);
     a.cable_session(true, 5000);
+    {
+        LinkArbiter b; // held back because of the car's own Bluetooth: others may connect meanwhile
+        b.set_wireless_enabled(true);
+        b.cable_attached(0);
+        b.cable_phase(LinkPhase::Blocked, 100);
+        CHECK(b.wireless(101) == P::Go);
+        b.cable_phase(LinkPhase::Connecting, 5000); // it goes on
+        CHECK(b.wireless(5001) == P::Hold);
+    }
     CHECK(a.wireless(10000000) == P::Hold);
     a.cable_session(false, 10000000);
     CHECK(a.wireless(10000001) == P::Hold);
@@ -561,6 +571,55 @@ void test_wireless_link_states() {
         CHECK(now_ms() - t < 500);
     }
     CHECK(!bt.load(bt_file) || bt.list().empty());
+    {
+        // Also paired with the car's own Bluetooth: not called, until it is gone there. Then our own
+        // pairing goes as well, since the phone has forgotten this car.
+        dev.link_key.fill(7);
+        dev.has_link_key = true;
+        bt.upsert(dev);
+        CHECK(bt.save(bt_file));
+        std::atomic<bool> listed{true};
+        FactoryBluetooth factory(dir, [&](const std::string& id) { return id == "010203040506" && listed ? "(true,)" : "Unknown device"; });
+        params.factory = &factory;
+        std::mutex m2;
+        WirelessStatus last;
+        std::string unblocked;
+        hooks.on_status = [&](const WirelessStatus& s) { std::lock_guard<std::mutex> lk(m2); last = s; };
+        hooks.on_unblocked = [&](const std::string& id) { std::lock_guard<std::mutex> lk(m2); unblocked = id; };
+        arbiter.cable_detached(0);
+        arbiter.set_wireless_enabled(true);
+        WirelessLink link(mfi, store, {}, params, hooks);
+        link.start();
+        CHECK(eventually([&] { std::lock_guard<std::mutex> lk(m2); return last.issue == WirelessIssue::FactoryPairing; }));
+        { std::lock_guard<std::mutex> lk(m2); CHECK(last.phase == WirelessPhase::Unavailable && last.phone == "iPhone"); }
+        ::usleep(1500000);
+        CHECK(link.phones().size() == 1);
+        listed = false;
+        CHECK(eventually([&] { std::lock_guard<std::mutex> lk(m2); return last.phase == WirelessPhase::NoPhone; }, 5000));
+        CHECK(link.phones().empty() && unblocked == "bt:01:02:03:04:05:06");
+        link.stop();
+
+        // The user is told as well if there is another phone, which is called all the same.
+        wireless::PairedBtDevice other = dev;
+        other.addr = {1, 2, 3, 4, 5, 7};
+        other.name = "Other";
+        wireless::WirelessBtStore two;
+        two.upsert(other);
+        two.upsert(dev);
+        CHECK(two.save(bt_file));
+        listed = true;
+        bool told = false, called = false;
+        hooks.on_status = [&](const WirelessStatus& s) {
+            std::lock_guard<std::mutex> lk(m2);
+            told = told || (s.issue == WirelessIssue::FactoryPairing && s.phone == "iPhone");
+            called = called || s.issue == WirelessIssue::Bluetooth; // as far as it gets without the car
+        };
+        WirelessLink both(mfi, store, {}, params, hooks);
+        both.start();
+        CHECK(eventually([&] { std::lock_guard<std::mutex> lk(m2); return told && called; }, 8000));
+        CHECK(both.phones().size() == 2);
+        both.stop();
+    }
     CHECK(std::system((std::string("rm -rf ") + dir).c_str()) == 0);
     std::printf("[PASS] test_wireless_link_states\n");
 }

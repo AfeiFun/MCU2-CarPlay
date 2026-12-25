@@ -37,7 +37,7 @@ mkdir -p "$WORK/bin" "$WORK/mfi" "$WORK/scripts" "$WORK/webapp/tesla.carplay"
 strip -o "$WORK/bin/carplayd" "$BIN"
 strip -o "$WORK/bin/carplay-shell" "$SHELL_BIN"
 cp "$MFI_DIR/certificate.p7b" "$MFI_DIR/identity.pk8" "$WORK/mfi/"
-cp "$SCRIPT_DIR"/{mount-webapp,start-carplay,stop-carplay}.sh "$SCRIPT_DIR/bsa-kafel-overlay/bsa-dg-overlay.sh" "$WORK/scripts/"
+cp "$SCRIPT_DIR"/{mount-webapp,start-carplay,stop-carplay,collect-logs}.sh "$SCRIPT_DIR/bsa-kafel-overlay/bsa-dg-overlay.sh" "$WORK/scripts/"
 cp "$REPO_DIR/webapp/tesla.carplay/"* "$WORK/webapp/tesla.carplay/"
 (cd "$WORK" && find . -type f ! -name SHA256SUMS | LC_ALL=C sort | xargs sha256sum > SHA256SUMS)
 

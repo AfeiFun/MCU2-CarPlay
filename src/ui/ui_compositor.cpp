@@ -94,7 +94,8 @@ bool UiCompositor::draw(int win_w, int win_h, bool has_video, uint64_t now_ms) {
     const AppUi::Frame f = ui_.prepare(win_w, win_h, has_video, now_ms);
     if (!f.page) release(page_);
     if (!f.panel) release(panel_);
-    if (!f.page && !f.panel && f.dots.empty()) return false;
+    if (!f.alert) release(alert_);
+    if (!f.page && !f.panel && !f.alert && f.dots.empty()) return false;
 
     static const GLfloat kQuad[8] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
     const float ww = static_cast<float>(win_w), wh = static_cast<float>(win_h);
@@ -141,6 +142,10 @@ bool UiCompositor::draw(int win_w, int win_h, bool has_video, uint64_t now_ms) {
         shape({0, 0, ww, wh}, 0, 0, 0, Color{0, 0, 0, f.dim});
         textured(panel_, f.panel_rect, 0, 0, 1, 1);
     }
+    if (f.alert) {
+        if (f.alert_changed || !alert_.id) upload(alert_, *f.alert);
+        textured(alert_, f.alert_rect, 0, 0, 1, 1);
+    }
     glDisable(GL_BLEND);
     return true;
 }
@@ -148,6 +153,7 @@ bool UiCompositor::draw(int win_w, int win_h, bool has_video, uint64_t now_ms) {
 void UiCompositor::destroy() {
     release(page_);
     release(panel_);
+    release(alert_);
     if (tex_prog_) glDeleteProgram(tex_prog_);
     if (dot_prog_) glDeleteProgram(dot_prog_);
     tex_prog_ = dot_prog_ = 0;

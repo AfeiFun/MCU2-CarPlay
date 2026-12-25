@@ -862,7 +862,7 @@ void EglRenderer::render_loop_composite() {
 
             const bool new_video = (has_video && fgen != video_gl.uploaded_gen);
             const bool video_cleared = (!has_video && had_video);
-            const bool ui_active = (!has_video || ui_.wants_touch() || ui_was_drawn);
+            const bool ui_active = (!has_video || ui_.wants_touch() || ui_.has_alert(now) || ui_was_drawn);
             const bool forced = (now < force_redraw_until_ms);
             const bool cooldown_done = (!i2v_visible && cooldown_until_ms > 0 && now >= cooldown_until_ms);
 
@@ -918,7 +918,8 @@ void EglRenderer::render_loop_composite() {
         }
         if (win != None && render_active) {
             uint64_t t = now_ms();
-            bool ui_or_force = (!had_video || ui_.wants_touch() || ui_was_drawn || t < force_redraw_until_ms);
+            bool ui_or_force = (!had_video || ui_.wants_touch() || ui_.has_alert(t) || ui_was_drawn ||
+                                t < force_redraw_until_ms);
             if (ui_or_force) {
                 uint64_t elapsed = (t >= last_swap_ms) ? (t - last_swap_ms) : 0;
                 timeout_ms = (elapsed >= kUiFrameStepMs) ? 1 : static_cast<int>(kUiFrameStepMs - elapsed);

@@ -2,6 +2,7 @@
 #include "apple/lockdown.h"
 #include "common/log.h"
 #include "config/settings.h"
+#include "tesla/factory_bluetooth.h"
 
 #include <algorithm>
 #include <cctype>
@@ -134,6 +135,13 @@ void PhoneBook::remember(const std::string& pairing_id, const std::string& name,
     }
     names_[pairing_id] = clean;
     if (!save_names_locked()) LOGW(kTag, "cannot save phone names");
+}
+
+std::string PhoneBook::bluetooth_address(const std::string& pairing_id) const {
+    if (is_wireless(pairing_id)) return normalize_bt_address(pairing_id.substr(std::strlen(kWirelessIdPrefix)));
+    std::lock_guard<std::mutex> lk(mu_);
+    const auto it = ids_.find(pairing_id);
+    return it == ids_.end() ? std::string() : normalize_bt_address(it->second.device);
 }
 
 bool PhoneBook::forget(const std::string& pairing_id) {

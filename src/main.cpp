@@ -15,6 +15,7 @@
 #include "input/touch_router.h"
 #include "net/lwip_stack.h"
 #include "oem_icon.h" // generated from assets/icon_settings.png
+#include "tesla/factory_bluetooth.h"
 #include "tesla/media_panel.h"
 #include "ui/app_ui.h"
 #include "usb/usb_host.h"
@@ -22,6 +23,7 @@
 #include "video/vaapi_decoder.h"
 
 #include <atomic>
+#include <cmath>
 #include <csignal>
 #include <cstring>
 #include <memory>
@@ -63,7 +65,8 @@ void print_usage(const char* argv0) {
         "  --bt-mac MAC        Only ever connect this phone wirelessly (default: any paired one)\n"
         "  --bt-overlay PATH   bsa-dg-overlay.sh, applied before Bluetooth is first used (default: none)\n"
         "  --headless          Run without X11/EGL/touch (protocol/audio bench mode)\n"
-        "  --debug             Enable verbose logging (default: warnings and errors only)\n",
+        "  --debug             Enable verbose logging\n"
+        "  --quiet             Log warnings and errors only\n",
         argv0);
 }
 
@@ -111,10 +114,12 @@ int main(int argc, char** argv) {
         else if (arg == "--bt-mac" && i + 1 < argc) wireless_bt_mac = argv[++i];
         else if (arg == "--headless") headless = true;
         else if (arg == "--debug") set_log_level(LogLevel::Debug);
+        else if (arg == "--quiet") set_log_level(LogLevel::Warn);
         else if (arg == "--help" || arg == "-h") { print_usage(argv[0]); return 0; }
         else { print_usage(argv[0]); return 2; }
     }
 
+    set_log_limit(4 * 1024 * 1024);
     std::signal(SIGPIPE, SIG_IGN);
     // Reset any inherited low priority (e.g. nice=+10 from sshd) so worker threads start at NI=0
     ::setpriority(PRIO_PROCESS, 0, 0);
@@ -136,6 +141,7 @@ int main(int argc, char** argv) {
     }
     PhoneBook phone_book(state_dir);
 
+    LOGI(kTag, "carplayd " CARPLAY_VERSION);
     LOGI(kTag, "Starting carplayd (audio=%s wireless=%d size=%d fps=%d hevc=%d bg_render=%d media_panel=%d mic=%d panel=%d headless=%d)",
          audio_mode == AudioMode::Media1 ? "media1" : "media0",
          settings.connection == ConnectionMode::PreferWired ? 1 : 0,
@@ -160,6 +166,8 @@ int main(int argc, char** argv) {
     // Written on the USB thread, read by others: the phone that is plugged in now.
     std::mutex phone_mu;
     std::string cable_phone_id;
+    std::string cable_bt_address; // of a phone that was turned away, see PhoneLink::Params::admit
+    const FactoryBluetooth factory_bt;
     // What the last connection over each link was made with: its server is set up on one thread and
     // reports its session on another.
     std::atomic<int> wired_fps{60}, wireless_fps{60};
@@ -351,6 +359,7 @@ int main(int argc, char** argv) {
         wp.state_dir = state_dir;
         wp.bt_mac = wireless_bt_mac;
         wp.bt_overlay_script = bt_overlay_script;
+        wp.factory = &factory_bt;
         WirelessLink::Hooks wh;
         wh.permit = [&]() { return arbiter.wireless(now_ms()); };
         wh.display = [&]() {
@@ -368,12 +377,18 @@ int main(int argc, char** argv) {
         };
         wh.on_status = [&](const WirelessStatus& st) {
             if (!ui) return;
+            if (st.issue == WirelessIssue::FactoryPairing) ui->set_car_name(factory_bt.own_name());
             ui->set_wireless(st);
             refresh_phones();
         };
         wh.on_pairing_done = [&](bool added) {
             refresh_phones();
             if (ui) ui->show_notice(added ? "手机已添加，正在连接" : "没有手机完成配对，可以再试一次");
+        };
+        wh.on_unblocked = [&](const std::string& id) {
+            phone_book.forget(id);
+            refresh_phones();
+            if (ui) ui->show_notice("已从车机蓝牙移除，现在可以重新添加无线手机");
         };
         // A phone that is only being charged may play music as well.
         wh.on_now_playing = [&](const NowPlayingInfo& np) {
@@ -430,6 +445,9 @@ int main(int argc, char** argv) {
 
             lwip.bring_up(info.ncm_mac);
             airplay.update_device_id(info.ncm_mac_str);
+            const std::string car_bt = factory_bt.own_address();
+            airplay.update_bluetooth_id(car_bt);
+            LOGI(kTag, "phone on the cable; it is told the car's Bluetooth address %s", mask_bt_address(car_bt).c_str());
             Settings now_settings;
             {
                 std::lock_guard<std::mutex> lk(settings_mu);
@@ -462,6 +480,45 @@ int main(int argc, char** argv) {
             // A phone still in a wireless session may ignore the cable's invitation.
             params.before_start = [&]() {
                 if (!wireless->wait_closed(5000)) LOGW(kTag, "the wireless session is still not closed");
+            };
+            // A phone that is also paired with the car's own Bluetooth may put its calls there: no CarPlay
+            // until that pairing is gone. If either address cannot be read, CarPlay goes ahead.
+            params.admit = [&, id = lockdown_phone_id(info.serial)](const std::string& told) {
+                std::string address = normalize_bt_address(told);
+                const bool from_phone = !address.empty();
+                if (!from_phone) address = phone_book.bluetooth_address(id);
+                const auto listed = factory_bt.paired(address);
+                LOGI(kTag, "phone on the cable: Bluetooth address %s (%s), in the car's own Bluetooth list: %s",
+                     mask_bt_address(address).c_str(),
+                     from_phone ? "from the phone" : address.empty() ? "not known" : "from an earlier session",
+                     listed_text(listed));
+                if (listed != FactoryBluetooth::Listed::Yes) return true;
+                std::string name;
+                for (const auto& p : factory_bt.phones()) if (p.address == address) name = p.name;
+                {
+                    std::lock_guard<std::mutex> lk(phone_mu);
+                    cable_bt_address = address;
+                }
+                if (ui) {
+                    ui->set_car_name(factory_bt.own_name());
+                    ui->set_blocked_phone(name);
+                }
+                LOGW(kTag, "CarPlay is held back until that phone is removed from the car's own Bluetooth");
+                return false;
+            };
+            const auto blocked_address = [&]() {
+                std::lock_guard<std::mutex> lk(phone_mu);
+                return cable_bt_address;
+            };
+            params.still_blocked = [&, blocked_address]() {
+                return factory_bt.paired(blocked_address()) != FactoryBluetooth::Listed::No;
+            };
+            // The user was told to remove the car on the phone too, and with it our wireless pairing.
+            params.on_unblocked = [&, blocked_address]() {
+                const std::string air = kWirelessIdPrefix + blocked_address();
+                wireless->forget(air);
+                phone_book.forget(air);
+                refresh_phones();
             };
             phone_link.start(info, std::move(params));
         },
@@ -505,8 +562,44 @@ int main(int argc, char** argv) {
 
     LOGI(kTag, "carplayd running (press Ctrl-C or SIGTERM to stop cleanly)");
 
+    // Watches over calls: is there a microphone signal, and does the car's own hands-free have the call?
+    bool mic_warned = false, factory_call = false;
+    uint64_t next_mic_log = 0, next_call_check = 0, last_mic_ms = 0;
+    const auto db = [](double v) { return v > 0 ? 20.0 * std::log10(v / 32768.0) : -120.0; };
     while (!g_stop.load()) {
         ::usleep(100000);
+        const uint64_t now = now_ms();
+        if (now >= next_mic_log) {
+            next_mic_log = now + 1000;
+            static int seconds = 0;
+            // mic_report() starts a new measuring interval, so it is only taken when it is due.
+            if (++seconds % 5 == 0) {
+                const AudioEngine::MicReport mic = audio.mic_report();
+                if (!mic.running || mic.ms < last_mic_ms) mic_warned = false; // over, or another one
+                last_mic_ms = mic.running ? mic.ms : 0;
+                if (mic.running) {
+                    LOGI(kTag, "microphone (%s) %llu s: level peak %.0f dB rms %.0f dB, %llu packets, %llu read errors%s",
+                         mic.audio_type.c_str(), static_cast<unsigned long long>(mic.ms / 1000), db(mic.recent_peak),
+                         db(mic.recent_rms), static_cast<unsigned long long>(mic.packets),
+                         static_cast<unsigned long long>(mic.errors), mic.failed ? ", NOT OPEN" : "");
+                    if (mic.ms >= 4000 && mic.silent() && !mic_warned) {
+                        mic_warned = true;
+                        LOGE(kTag, "NO MICROPHONE SIGNAL after %llu ms (%s)", static_cast<unsigned long long>(mic.ms),
+                             mic.failed ? "cannot be opened" : mic.frames ? "only zeros" : "no data at all");
+                        if (ui) ui->show_alert("没有收到麦克风声音，对方可能听不见你说话");
+                    }
+                }
+            }
+        }
+        if (now >= next_call_check) {
+            next_call_check = now + 5000;
+            const bool call = session_link.load() != LinkKind::None && factory_call_active();
+            if (call != factory_call) {
+                factory_call = call;
+                LOGW(kTag, "the car's own Bluetooth %s a call during CarPlay", call ? "HAS TAKEN" : "no longer has");
+                if (call && ui) ui->show_alert("电话正在使用车机蓝牙，不是 CarPlay。请在手机通话界面点“音频”，选择 CarPlay");
+            }
+        }
     }
 
     LOGI(kTag, "Shutting down carplayd...");

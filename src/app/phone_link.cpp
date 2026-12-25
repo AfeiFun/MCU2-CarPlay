@@ -90,12 +90,34 @@ void PhoneLink::run(std::shared_ptr<UsbmuxHost> mux, UsbDeviceInfo info, Params 
     }
 }
 
+bool PhoneLink::wait_unblocked(UsbmuxHost& mux, const Params& params) {
+    report(LinkPhase::Blocked);
+    int clear = 0; // twice in a row: the car's Bluetooth service may just be restarting
+    for (int i = 1; !cancel_.load() && !mux.is_closed(); ++i) {
+        ::usleep(100000);
+        if (i % 10 != 0) continue;
+        clear = params.still_blocked && params.still_blocked() ? 0 : clear + 1;
+        if (clear < 2) continue;
+        LOGI(kTag, "no longer blocked after about %d s, going on", i / 10);
+        if (params.on_unblocked) params.on_unblocked();
+        report(LinkPhase::Connecting);
+        return true;
+    }
+    return false;
+}
+
 // Returns whether the link had been working when it ended.
 bool PhoneLink::run_iap2(UsbmuxHost& mux, const UsbDeviceInfo& info, const Params& params, bool again) {
     LockdownClient ld(mux, params.pairings_dir, [&](const std::string& phase) {
         if (!again) report(phase == "trust" ? LinkPhase::WaitingTrust : LinkPhase::Connecting);
     });
+    // Only before CarPlay: a link that is being repaired must not interrupt it.
+    if (!again) ld.set_admit(params.admit);
     auto carkit = ld.open_carkit(info.serial, cancel_, !again);
+    while (!carkit && ld.refused()) {
+        if (!wait_unblocked(mux, params)) return false;
+        carkit = ld.open_carkit(info.serial, cancel_, !again);
+    }
     if (!carkit) {
         LOGW(kTag, "Lockdown/carkit open failed or cancelled");
         return false;

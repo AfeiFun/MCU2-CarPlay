@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(tesla_carplay VERSION 0.9.0 LANGUAGES C CXX)
+project(tesla_carplay VERSION 0.9.1 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -78,6 +78,7 @@ embed_image(cover_placeholder.jpg cover_placeholder.h kCoverPlaceholderJpg)
 # --- Core protocol library (shared by carplayd and test_protocol) ---
 add_library(carplay_core STATIC
     src/common/log.cpp
+    src/common/exec.cpp
     src/common/bplist.cpp
     src/common/plist_xml.cpp
     src/common/tlv8.cpp
@@ -105,6 +106,7 @@ add_library(carplay_core STATIC
     src/config/settings.cpp
     src/config/phone_book.cpp
     src/tesla/cover_store.cpp
+    src/tesla/factory_bluetooth.cpp
     src/tesla/media_card.cpp
     src/tesla/media_panel.cpp
 )
@@ -175,6 +177,7 @@ target_link_libraries(carplayd PRIVATE
     Threads::Threads
     m
 )
+target_compile_definitions(carplayd PRIVATE CARPLAY_VERSION="${PROJECT_VERSION}")
 target_compile_options(carplayd PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 
 # --- Ultra-lightweight native X11 placeholder for WebApp.tesla.carplay ---
@@ -193,6 +196,7 @@ target_compile_options(carplay-shell PRIVATE -O2 -Wall -Wextra -Wno-unused-param
 add_library(carplay_wireless STATIC
     src/wireless/bsa_client.cpp
     src/wireless/wifi_p2p_ap.cpp
+    src/wireless/hotspot.cpp
     src/wireless/mini_dhcp_mdns.cpp
     src/wireless/iap2_wireless.cpp
     src/app/wireless_link.cpp

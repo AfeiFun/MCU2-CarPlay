@@ -75,6 +75,11 @@ if [ -f "/home/tesla/.Xauthority" ]; then
     export XAUTHORITY="/home/tesla/.Xauthority"
 fi
 
+# Keep what the previous runs logged (in memory only, like all of $RUN); carplayd limits the size.
+if [ -s "$LOGFILE" ]; then
+    [ ! -f "$LOGFILE.1" ] || mv -f "$LOGFILE.1" "$LOGFILE.2"
+    mv -f "$LOGFILE" "$LOGFILE.1"
+fi
 : > "$LOGFILE"
 # Move new session leader out of /udevd (200MB memcg) into root memory cgroup
 # and reset inherited sshd nice (+10) back to normal priority (0) before exec

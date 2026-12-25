@@ -8,7 +8,8 @@ namespace carplay {
 enum class LinkKind { None, Wired, Wireless };
 
 // Where the cable connection to the phone stands while no CarPlay picture is showing.
-enum class LinkPhase { WaitingUsb, WaitingTrust, Connecting, Failed };
+// Blocked: this phone is also paired with the car's own Bluetooth, which has to end first.
+enum class LinkPhase { WaitingUsb, WaitingTrust, Connecting, Failed, Blocked };
 
 // The same for the wireless side, which works independently of the cable.
 enum class WirelessPhase {
@@ -20,13 +21,26 @@ enum class WirelessPhase {
     Pairing,     // visible to new phones
 };
 
+// Why it is Unavailable.
+enum class WirelessIssue {
+    None,
+    Bluetooth,      // the car's Bluetooth service cannot be reached
+    Hotspot,        // no access point; tried again when the user looks
+    WifiOff,        // the car's Wi-Fi is switched off
+    WifiJoined,     // the car is connected to a Wi-Fi
+    FactoryPairing, // the phone is also paired with the car's own Bluetooth
+};
+
 struct WirelessStatus {
     WirelessPhase phase = WirelessPhase::Off;
     std::string car_name; // Pairing: what the phone lists the car as
     std::string passkey;  // Pairing: the code to compare; empty until a phone asks
+    WirelessIssue issue = WirelessIssue::None;
+    std::string phone = {}; // FactoryPairing: its name. Pairing: the phones the car's own Bluetooth knows
 
     bool operator==(const WirelessStatus& o) const {
-        return phase == o.phase && car_name == o.car_name && passkey == o.passkey;
+        return phase == o.phase && car_name == o.car_name && passkey == o.passkey && issue == o.issue &&
+               phone == o.phone;
     }
 };
 

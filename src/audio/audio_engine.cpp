@@ -1,7 +1,9 @@
 #include "audio/audio_engine.h"
 #include "common/log.h"
 
+#include <algorithm>
 #include <alsa/asoundlib.h>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -347,25 +349,53 @@ void AudioEngine::stop_mic() {
     std::lock_guard<std::mutex> lk(mic_mu_);
     mic_stop_.store(true);
     if (mic_thread_.joinable()) mic_thread_.join();
+    std::lock_guard<std::mutex> stats(mic_stats_mu_);
+    mic_stats_.running = false;
+}
+
+AudioEngine::MicReport AudioEngine::mic_report() {
+    std::lock_guard<std::mutex> lk(mic_stats_mu_);
+    MicReport r = mic_stats_;
+    r.ms = mic_since_ ? now_ms() - mic_since_ : 0;
+    r.recent_rms = mic_square_n_ ? std::sqrt(mic_square_sum_ / static_cast<double>(mic_square_n_)) : 0;
+    mic_stats_.recent_peak = 0;
+    mic_square_sum_ = 0;
+    mic_square_n_ = 0;
+    return r;
 }
 
 void AudioEngine::mic_loop(MicUplinkConfig cfg) {
-    LOGI(kTag, "opening on-demand mic app_in_voice for %s (%s %dHz)",
+    LOGI(kTag, "opening on-demand mic app_in_voice for %s (%s %dHz, %d ms packets)",
          cfg.audio_type.c_str(),
          cfg.codec == AudioCodecKind::Opus ? "Opus" : "LPCM",
-         cfg.sample_rate);
+         cfg.sample_rate, cfg.frame_ms);
+    {
+        std::lock_guard<std::mutex> lk(mic_stats_mu_);
+        mic_stats_ = MicReport{};
+        mic_stats_.running = true;
+        mic_stats_.audio_type = cfg.audio_type;
+        mic_since_ = now_ms();
+        mic_square_sum_ = 0;
+        mic_square_n_ = 0;
+    }
+    const auto open_failed = [&] {
+        std::lock_guard<std::mutex> lk(mic_stats_mu_);
+        mic_stats_.failed = true; // stays "running" until the phone is done with it
+    };
 
     snd_pcm_t* cap = nullptr;
     int rc = snd_pcm_open(&cap, "app_in_voice", SND_PCM_STREAM_CAPTURE, 0);
     if (rc < 0) {
-        LOGW(kTag, "snd_pcm_open(app_in_voice) failed: %s", snd_strerror(rc));
+        LOGE(kTag, "snd_pcm_open(app_in_voice) failed: %s", snd_strerror(rc));
+        open_failed();
         return;
     }
     rc = snd_pcm_set_params(cap, SND_PCM_FORMAT_S16_LE, SND_PCM_ACCESS_RW_INTERLEAVED,
                             1, 48000, 1, 80000);
     if (rc < 0) {
-        LOGW(kTag, "snd_pcm_set_params(app_in_voice) failed: %s", snd_strerror(rc));
+        LOGE(kTag, "snd_pcm_set_params(app_in_voice) failed: %s", snd_strerror(rc));
         snd_pcm_close(cap);
+        open_failed();
         return;
     }
 
@@ -389,8 +419,40 @@ void AudioEngine::mic_loop(MicUplinkConfig cfg) {
     while (!mic_stop_.load() && !stop_.load()) {
         snd_pcm_sframes_t got = snd_pcm_readi(cap, cap_buf.data(), cap_frames);
         if (got < 0) {
-            snd_pcm_recover(cap, static_cast<int>(got), 1);
+            uint64_t errors = 0;
+            {
+                std::lock_guard<std::mutex> lk(mic_stats_mu_);
+                errors = ++mic_stats_.errors;
+            }
+            const int rec = snd_pcm_recover(cap, static_cast<int>(got), 1);
+            if (errors <= 3 || rec < 0) {
+                if (errors <= 10 || errors % 500 == 0) {
+                    LOGW(kTag, "microphone read error %llu: %s (recover: %s)", static_cast<unsigned long long>(errors),
+                         snd_strerror(static_cast<int>(got)), rec < 0 ? snd_strerror(rec) : "ok");
+                }
+                if (rec < 0) ::usleep(20000);
+            }
             continue;
+        }
+        {
+            int peak = 0;
+            double sum = 0;
+            for (snd_pcm_sframes_t i = 0; i < got; ++i) {
+                const int v = cap_buf[static_cast<size_t>(i)];
+                peak = std::max(peak, std::abs(v));
+                sum += static_cast<double>(v) * v;
+            }
+            std::lock_guard<std::mutex> lk(mic_stats_mu_);
+            if (mic_stats_.frames == 0) {
+                LOGI(kTag, "first sound from the microphone after %llu ms",
+                     static_cast<unsigned long long>(now_ms() - mic_since_));
+            }
+            mic_stats_.frames += static_cast<uint64_t>(got);
+            mic_stats_.peak = std::max(mic_stats_.peak, peak);
+            mic_stats_.recent_peak = std::max(mic_stats_.recent_peak, peak);
+            if (got == static_cast<snd_pcm_sframes_t>(cap_frames)) ++mic_stats_.packets;
+            mic_square_sum_ += sum;
+            mic_square_n_ += static_cast<uint64_t>(got);
         }
         if (got != static_cast<snd_pcm_sframes_t>(cap_frames)) continue;
 
@@ -417,7 +479,11 @@ void AudioEngine::mic_loop(MicUplinkConfig cfg) {
     if (enc) opus_encoder_destroy(enc);
     snd_pcm_drop(cap);
     snd_pcm_close(cap);
-    LOGI(kTag, "closed on-demand mic app_in_voice");
+    std::lock_guard<std::mutex> lk(mic_stats_mu_);
+    LOGI(kTag, "closed on-demand mic app_in_voice: %llu ms, %llu frames, %llu packets, %llu read errors, peak %d of 32768",
+         static_cast<unsigned long long>(now_ms() - mic_since_), static_cast<unsigned long long>(mic_stats_.frames),
+         static_cast<unsigned long long>(mic_stats_.packets), static_cast<unsigned long long>(mic_stats_.errors),
+         mic_stats_.peak);
 }
 
 } // namespace carplay

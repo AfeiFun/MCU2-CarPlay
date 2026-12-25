@@ -331,6 +331,8 @@ public:
                      int timeout_ms = 15000, const CancelFn& cancelled = nullptr);
     void close_rfcomm();
     bool is_rfcomm_open() const { return rfcomm_open_.load(); }
+    // Of the last open_rfcomm: 0 = connected, 65535 = no answer in time, else what the car's stack said.
+    unsigned last_open_status() const { return last_open_status_; }
 
     // Blocking read/write over the open UIPC RFCOMM channel.
     // read() returns >0 bytes read, 0 on timeout, -1 on EOF/closed.
@@ -393,6 +395,7 @@ private:
     uint16_t dg_open_status_ = 0xffff;
     uint16_t dg_handle_ = 0;
     uint8_t uipc_channel_ = 0;
+    unsigned last_open_status_ = 0; // caller's thread only
 
     std::mutex rx_mu_;
     std::condition_variable rx_cv_;

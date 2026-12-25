@@ -34,6 +34,10 @@ void AirPlayServer::update_device_id(const std::string& mac) {
     if (!mac.empty()) cfg_.device_id = mac;
 }
 
+void AirPlayServer::update_bluetooth_id(const std::string& address) {
+    if (!address.empty()) cfg_.bluetooth_id = address;
+}
+
 void AirPlayServer::configure_display(PhysicalSizeMm size, int fps, bool hevc) {
     cfg_.width_mm = size.w;
     cfg_.height_mm = size.h;
@@ -843,8 +847,10 @@ void AirPlayServer::send_night_mode(bool night) {
 
 void AirPlayServer::send_mic_packet(const Ip6Endpoint& dst, Bytes packet) {
     stack_.post([this, dst, p = std::move(packet)]() {
-        if (mic_tx_sock_) {
-            mic_tx_sock_->send_to_now(dst, p.data(), p.size());
+        if (mic_tx_sock_ && mic_tx_sock_->send_to_now(dst, p.data(), p.size())) return;
+        // Not for every packet: 50 a second.
+        if (mic_send_failures_++ % 250 == 0) {
+            LOGW(kTag, "microphone packet could not be sent (%d so far)", mic_send_failures_);
         }
     });
 }

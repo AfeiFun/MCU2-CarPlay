@@ -596,6 +596,21 @@ std::optional<CarKitConnection> LockdownClient::try_open_with_record(
         }
     }
 
+    if (admit_) {
+        PlistValue areq = PlistValue::make_dict();
+        areq.set("Label", PlistValue::make_string(kLabel));
+        areq.set("Request", PlistValue::make_string("GetValue"));
+        areq.set("Key", PlistValue::make_string("BluetoothAddress"));
+        auto aresp = request(*ch, areq, 5000);
+        const PlistValue* value = aresp ? aresp->get("Value") : nullptr;
+        if (!value) {
+            const PlistValue* err = aresp ? aresp->get("Error") : nullptr;
+            LOGW(kTag, "GetValue(BluetoothAddress): %s", err ? err->as_string().c_str() : "no answer");
+        }
+        refused_ = !admit_(value ? value->as_string() : std::string());
+        if (refused_) return std::nullopt;
+    }
+
     // 2. StartService("com.apple.carkit.service")
     PlistValue sreq = PlistValue::make_dict();
     sreq.set("Label", PlistValue::make_string(kLabel));
@@ -638,6 +653,7 @@ std::optional<CarKitConnection> LockdownClient::try_open_with_record(
 std::optional<CarKitConnection> LockdownClient::open_carkit(
     const std::string& udid, const std::atomic<bool>& cancel_flag, bool may_pair)
 {
+    refused_ = false;
     ::mkdir(pairings_dir_.c_str(), 0700);
     std::string file_path = pairings_dir_ + "/" + lockdown_pairing_file(lockdown_phone_id(udid));
 
@@ -646,7 +662,7 @@ std::optional<CarKitConnection> LockdownClient::open_carkit(
         bool invalid = false;
         auto conn = try_open_with_record(*rec, invalid);
         if (conn) return conn;
-        if (!invalid || !may_pair) return std::nullopt;
+        if (refused_ || !invalid || !may_pair) return std::nullopt;
         LOGI(kTag, "stored Lockdown pair record invalid; re-pairing...");
     }
     if (!may_pair) return std::nullopt;

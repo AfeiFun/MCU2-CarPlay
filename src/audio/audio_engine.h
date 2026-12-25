@@ -36,6 +36,21 @@ public:
     void start_mic(const MicUplinkConfig& cfg);
     void stop_mic();
 
+    // How the microphone is doing, for the log and to warn the user. No sound is kept anywhere.
+    struct MicReport {
+        bool running = false;
+        bool failed = false;       // could not be opened
+        std::string audio_type;
+        uint64_t ms = 0;           // since it was asked for
+        uint64_t frames = 0, packets = 0, errors = 0;
+        int peak = 0;              // since it was asked for, 0..32768
+        int recent_peak = 0;       // since the last report
+        double recent_rms = 0;
+        // Even a quiet car makes some noise: nothing but zeros is no microphone signal.
+        bool silent() const { return failed || peak == 0; }
+    };
+    MicReport mic_report();
+
 private:
     void playback_loop();
     void mic_loop(MicUplinkConfig cfg);
@@ -53,6 +68,11 @@ private:
     std::mutex mic_mu_;
     std::atomic<bool> mic_stop_{true};
     std::thread mic_thread_;
+    std::mutex mic_stats_mu_;
+    MicReport mic_stats_;
+    uint64_t mic_since_ = 0;
+    double mic_square_sum_ = 0;
+    uint64_t mic_square_n_ = 0;
 };
 
 } // namespace carplay

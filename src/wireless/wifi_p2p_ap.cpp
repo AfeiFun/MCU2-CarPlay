@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <dlfcn.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -128,7 +129,6 @@ struct WifiP2pAp::DbusApi {
 };
 
 WifiP2pAp::~WifiP2pAp() {
-    stop();
     if (conn_ && dbus_ && dbus_->dbus_connection_unref) {
         dbus_->dbus_connection_unref(static_cast<DBusConnection*>(conn_));
         conn_ = nullptr;
@@ -183,165 +183,165 @@ bool WifiP2pAp::load_dbus() {
     return true;
 }
 
-bool WifiP2pAp::start(int freq_mhz, const std::string& ip_addr, uint16_t airplay_port) {
-    if (running_) return true;
+bool WifiP2pAp::connect() {
+    if (conn_) return true;
     if (!load_dbus()) return false;
-
     DBusError err{};
     dbus_->dbus_error_init(&err);
-
-    if (!conn_) {
-        conn_ = dbus_->dbus_bus_get(kDbusBusSystem, &err);
-        if (!conn_ || dbus_->dbus_error_is_set(&err)) {
-            LOGE(kTag, "dbus_bus_get(SYSTEM) failed: %s", err.message ? err.message : "unknown");
-            dbus_->dbus_error_free(&err);
-            return false;
-        }
-    }
-    auto* c = static_cast<DBusConnection*>(conn_);
-
-    // Helper: get a single D-Bus property (returns reply message; caller must unref)
-    auto get_prop_msg = [&](const std::string& path, const char* iface, const char* prop) -> DBusMessage* {
-        DBusMessage* req = dbus_->dbus_message_new_method_call(kWpaDest, path.c_str(), kDbusPropsIface, "Get");
-        if (!req) return nullptr;
-        DBusMessageIter it{};
-        dbus_->dbus_message_iter_init_append(req, &it);
-        dbus_->dbus_message_iter_append_basic(&it, kDbusTypeString, &iface);
-        dbus_->dbus_message_iter_append_basic(&it, kDbusTypeString, &prop);
-        DBusError e{};
-        dbus_->dbus_error_init(&e);
-        DBusMessage* rep = dbus_->dbus_connection_send_with_reply_and_block(c, req, 4000, &e);
-        dbus_->dbus_message_unref(req);
-        if (!rep || dbus_->dbus_error_is_set(&e)) {
-            dbus_->dbus_error_free(&e);
-            if (rep) dbus_->dbus_message_unref(rep);
-            return nullptr;
-        }
-        return rep;
-    };
-
-    auto get_prop_str = [&](const std::string& path, const char* iface, const char* prop) -> std::string {
-        DBusMessage* rep = get_prop_msg(path, iface, prop);
-        if (!rep) return {};
-        std::string out;
-        DBusMessageIter it{}, var{};
-        if (dbus_->dbus_message_iter_init(rep, &it) &&
-            dbus_->dbus_message_iter_get_arg_type(&it) == kDbusTypeVariant) {
-            dbus_->dbus_message_iter_recurse(&it, &var);
-            int vt = dbus_->dbus_message_iter_get_arg_type(&var);
-            if (vt == kDbusTypeString || vt == kDbusTypeObjectPath) {
-                const char* s = nullptr;
-                dbus_->dbus_message_iter_get_basic(&var, &s);
-                if (s) out = s;
-            }
-        }
-        dbus_->dbus_message_unref(rep);
-        return out;
-    };
-
-    auto get_prop_bytes = [&](const std::string& path, const char* iface, const char* prop) -> std::vector<uint8_t> {
-        DBusMessage* rep = get_prop_msg(path, iface, prop);
-        if (!rep) return {};
-        std::vector<uint8_t> out;
-        DBusMessageIter it{}, var{}, arr{};
-        if (dbus_->dbus_message_iter_init(rep, &it) &&
-            dbus_->dbus_message_iter_get_arg_type(&it) == kDbusTypeVariant) {
-            dbus_->dbus_message_iter_recurse(&it, &var);
-            if (dbus_->dbus_message_iter_get_arg_type(&var) == kDbusTypeArray &&
-                dbus_->dbus_message_iter_get_element_type(&var) == kDbusTypeByte) {
-                dbus_->dbus_message_iter_recurse(&var, &arr);
-                const uint8_t* ptr = nullptr;
-                int n = 0;
-                dbus_->dbus_message_iter_get_fixed_array(&arr, &ptr, &n);
-                if (ptr && n > 0) out.assign(ptr, ptr + n);
-            }
-        }
-        dbus_->dbus_message_unref(rep);
-        return out;
-    };
-
-    auto get_prop_u16 = [&](const std::string& path, const char* iface, const char* prop, uint16_t def) -> uint16_t {
-        DBusMessage* rep = get_prop_msg(path, iface, prop);
-        if (!rep) return def;
-        uint16_t out = def;
-        DBusMessageIter it{}, var{};
-        if (dbus_->dbus_message_iter_init(rep, &it) &&
-            dbus_->dbus_message_iter_get_arg_type(&it) == kDbusTypeVariant) {
-            dbus_->dbus_message_iter_recurse(&it, &var);
-            int vt = dbus_->dbus_message_iter_get_arg_type(&var);
-            if (vt == kDbusTypeUint16) {
-                dbus_->dbus_message_iter_get_basic(&var, &out);
-            } else if (vt == kDbusTypeInt32) {
-                int32_t v = 0;
-                dbus_->dbus_message_iter_get_basic(&var, &v);
-                out = static_cast<uint16_t>(v);
-            } else if (vt == kDbusTypeUint32) {
-                uint32_t v = 0;
-                dbus_->dbus_message_iter_get_basic(&var, &v);
-                out = static_cast<uint16_t>(v);
-            }
-        }
-        dbus_->dbus_message_unref(rep);
-        return out;
-    };
-
-    auto list_wpa_interfaces = [&]() -> std::vector<std::string> {
-        std::vector<std::string> out;
-        DBusMessage* rep = get_prop_msg(kWpaRootPath, kWpaRootIface, "Interfaces");
-        if (!rep) return out;
-        DBusMessageIter it{}, var{}, arr{};
-        if (dbus_->dbus_message_iter_init(rep, &it) &&
-            dbus_->dbus_message_iter_get_arg_type(&it) == kDbusTypeVariant) {
-            dbus_->dbus_message_iter_recurse(&it, &var);
-            if (dbus_->dbus_message_iter_get_arg_type(&var) == kDbusTypeArray) {
-                dbus_->dbus_message_iter_recurse(&var, &arr);
-                while (dbus_->dbus_message_iter_get_arg_type(&arr) == kDbusTypeObjectPath) {
-                    const char* p = nullptr;
-                    dbus_->dbus_message_iter_get_basic(&arr, &p);
-                    if (p) out.emplace_back(p);
-                    dbus_->dbus_message_iter_next(&arr);
-                }
-            }
-        }
-        dbus_->dbus_message_unref(rep);
-        return out;
-    };
-
-    // 1. Find wlan0 interface object path (and disconnect any stale p2p-wlan0-* group first).
-    std::string wlan0_path;
-    bool has_stale_p2p = false;
-    for (const auto& p : list_wpa_interfaces()) {
-        std::string ifn = get_prop_str(p, kWpaIface, "Ifname");
-        if (ifn == "wlan0") {
-            wlan0_path = p;
-        } else if (ifn.rfind("p2p-wlan0-", 0) == 0) {
-            LOGW(kTag, "Found stale P2P interface %s (%s), will disconnect first", ifn.c_str(), p.c_str());
-            has_stale_p2p = true;
-        }
-    }
-    if (wlan0_path.empty()) {
-        LOGE(kTag, "wpa_supplicant has no wlan0 interface on D-Bus");
+    conn_ = dbus_->dbus_bus_get(kDbusBusSystem, &err);
+    if (!conn_ || dbus_->dbus_error_is_set(&err)) {
+        LOGE(kTag, "dbus_bus_get(SYSTEM) failed: %s", err.message ? err.message : "unknown");
+        dbus_->dbus_error_free(&err);
+        conn_ = nullptr;
         return false;
     }
-    wlan0_dbus_path_ = wlan0_path;
-    if (has_stale_p2p) {
-        DBusMessage* dm = dbus_->dbus_message_new_method_call(
-            kWpaDest, wlan0_path.c_str(), kWpaP2pIface, "Disconnect");
-        if (dm) {
-            DBusError de{};
-            dbus_->dbus_error_init(&de);
-            DBusMessage* dr = dbus_->dbus_connection_send_with_reply_and_block(c, dm, 3000, &de);
-            dbus_->dbus_message_unref(dm);
-            if (dr) dbus_->dbus_message_unref(dr);
-            dbus_->dbus_error_free(&de);
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    }
+    return true;
+}
 
-    // 2. Call P2PDevice.GroupAdd({'frequency': int32(freq_mhz)}) on wlan0.
-    DBusMessage* req = dbus_->dbus_message_new_method_call(
-        kWpaDest, wlan0_path.c_str(), kWpaP2pIface, "GroupAdd");
+bool WifiP2pAp::fail(std::string why) {
+    error_ = std::move(why);
+    return false;
+}
+
+bool WifiP2pAp::call(const std::string& path, const char* iface, const char* method, const std::string& object_arg,
+                     std::string* error) {
+    DBusMessage* req = dbus_->dbus_message_new_method_call(kWpaDest, path.c_str(), iface, method);
     if (!req) return false;
+    if (!object_arg.empty()) {
+        DBusMessageIter it{};
+        dbus_->dbus_message_iter_init_append(req, &it);
+        const char* obj = object_arg.c_str();
+        dbus_->dbus_message_iter_append_basic(&it, kDbusTypeObjectPath, &obj);
+    }
+    DBusError err{};
+    dbus_->dbus_error_init(&err);
+    DBusMessage* rep = dbus_->dbus_connection_send_with_reply_and_block(static_cast<DBusConnection*>(conn_), req, 3000, &err);
+    dbus_->dbus_message_unref(req);
+    const bool ok = rep && !dbus_->dbus_error_is_set(&err);
+    if (!ok && error) *error = err.message ? err.message : "no reply";
+    if (rep) dbus_->dbus_message_unref(rep);
+    dbus_->dbus_error_free(&err);
+    return ok;
+}
+
+void* WifiP2pAp::get_property(const std::string& path, const char* iface, const char* prop) {
+    DBusMessage* req = dbus_->dbus_message_new_method_call(kWpaDest, path.c_str(), kDbusPropsIface, "Get");
+    if (!req) return nullptr;
+    DBusMessageIter it{};
+    dbus_->dbus_message_iter_init_append(req, &it);
+    dbus_->dbus_message_iter_append_basic(&it, kDbusTypeString, &iface);
+    dbus_->dbus_message_iter_append_basic(&it, kDbusTypeString, &prop);
+    DBusError e{};
+    dbus_->dbus_error_init(&e);
+    DBusMessage* rep = dbus_->dbus_connection_send_with_reply_and_block(static_cast<DBusConnection*>(conn_), req, 4000, &e);
+    dbus_->dbus_message_unref(req);
+    if (rep && dbus_->dbus_error_is_set(&e)) {
+        dbus_->dbus_message_unref(rep);
+        rep = nullptr;
+    }
+    dbus_->dbus_error_free(&e);
+    return rep;
+}
+
+std::string WifiP2pAp::get_string(const std::string& path, const char* iface, const char* prop) {
+    auto* rep = static_cast<DBusMessage*>(get_property(path, iface, prop));
+    if (!rep) return {};
+    std::string out;
+    DBusMessageIter it{}, var{};
+    if (dbus_->dbus_message_iter_init(rep, &it) &&
+        dbus_->dbus_message_iter_get_arg_type(&it) == kDbusTypeVariant) {
+        dbus_->dbus_message_iter_recurse(&it, &var);
+        const int vt = dbus_->dbus_message_iter_get_arg_type(&var);
+        if (vt == kDbusTypeString || vt == kDbusTypeObjectPath) {
+            const char* s = nullptr;
+            dbus_->dbus_message_iter_get_basic(&var, &s);
+            if (s) out = s;
+        }
+    }
+    dbus_->dbus_message_unref(rep);
+    return out;
+}
+
+std::vector<uint8_t> WifiP2pAp::get_bytes(const std::string& path, const char* iface, const char* prop) {
+    auto* rep = static_cast<DBusMessage*>(get_property(path, iface, prop));
+    if (!rep) return {};
+    std::vector<uint8_t> out;
+    DBusMessageIter it{}, var{}, arr{};
+    if (dbus_->dbus_message_iter_init(rep, &it) &&
+        dbus_->dbus_message_iter_get_arg_type(&it) == kDbusTypeVariant) {
+        dbus_->dbus_message_iter_recurse(&it, &var);
+        if (dbus_->dbus_message_iter_get_arg_type(&var) == kDbusTypeArray &&
+            dbus_->dbus_message_iter_get_element_type(&var) == kDbusTypeByte) {
+            dbus_->dbus_message_iter_recurse(&var, &arr);
+            const uint8_t* ptr = nullptr;
+            int n = 0;
+            dbus_->dbus_message_iter_get_fixed_array(&arr, &ptr, &n);
+            if (ptr && n > 0) out.assign(ptr, ptr + n);
+        }
+    }
+    dbus_->dbus_message_unref(rep);
+    return out;
+}
+
+uint16_t WifiP2pAp::get_u16(const std::string& path, const char* iface, const char* prop, uint16_t def) {
+    auto* rep = static_cast<DBusMessage*>(get_property(path, iface, prop));
+    if (!rep) return def;
+    uint16_t out = def;
+    DBusMessageIter it{}, var{};
+    if (dbus_->dbus_message_iter_init(rep, &it) &&
+        dbus_->dbus_message_iter_get_arg_type(&it) == kDbusTypeVariant) {
+        dbus_->dbus_message_iter_recurse(&it, &var);
+        const int vt = dbus_->dbus_message_iter_get_arg_type(&var);
+        if (vt == kDbusTypeUint16) {
+            dbus_->dbus_message_iter_get_basic(&var, &out);
+        } else if (vt == kDbusTypeInt32) {
+            int32_t v = 0;
+            dbus_->dbus_message_iter_get_basic(&var, &v);
+            out = static_cast<uint16_t>(v);
+        } else if (vt == kDbusTypeUint32) {
+            uint32_t v = 0;
+            dbus_->dbus_message_iter_get_basic(&var, &v);
+            out = static_cast<uint16_t>(v);
+        }
+    }
+    dbus_->dbus_message_unref(rep);
+    return out;
+}
+
+std::vector<std::string> WifiP2pAp::interfaces() {
+    std::vector<std::string> out;
+    auto* rep = static_cast<DBusMessage*>(get_property(kWpaRootPath, kWpaRootIface, "Interfaces"));
+    if (!rep) return out;
+    DBusMessageIter it{}, var{}, arr{};
+    if (dbus_->dbus_message_iter_init(rep, &it) &&
+        dbus_->dbus_message_iter_get_arg_type(&it) == kDbusTypeVariant) {
+        dbus_->dbus_message_iter_recurse(&it, &var);
+        if (dbus_->dbus_message_iter_get_arg_type(&var) == kDbusTypeArray) {
+            dbus_->dbus_message_iter_recurse(&var, &arr);
+            while (dbus_->dbus_message_iter_get_arg_type(&arr) == kDbusTypeObjectPath) {
+                const char* p = nullptr;
+                dbus_->dbus_message_iter_get_basic(&arr, &p);
+                if (p) out.emplace_back(p);
+                dbus_->dbus_message_iter_next(&arr);
+            }
+        }
+    }
+    dbus_->dbus_message_unref(rep);
+    return out;
+}
+
+bool WifiP2pAp::create(int freq_mhz, const std::string& ip_addr, uint16_t airplay_port) {
+    info_ = WifiP2pApInfo{};
+    error_.clear();
+    if (!connect()) return fail("no system D-Bus");
+
+    std::string wlan0_path;
+    for (const auto& p : interfaces()) if (get_string(p, kWpaIface, "Ifname") == "wlan0") wlan0_path = p;
+    if (wlan0_path.empty()) return fail("wpa_supplicant does not have wlan0 (is the car's Wi-Fi on?)");
+
+    // P2PDevice.GroupAdd({'frequency': int32(freq_mhz)}) on wlan0.
+    DBusMessage* req = dbus_->dbus_message_new_method_call(kWpaDest, wlan0_path.c_str(), kWpaP2pIface, "GroupAdd");
+    if (!req) return fail("out of memory");
     {
         DBusMessageIter it{}, dict{}, entry{}, var{};
         dbus_->dbus_message_iter_init_append(req, &it);
@@ -356,89 +356,61 @@ bool WifiP2pAp::start(int freq_mhz, const std::string& ip_addr, uint16_t airplay
         dbus_->dbus_message_iter_close_container(&dict, &entry);
         dbus_->dbus_message_iter_close_container(&it, &dict);
     }
-
-    DBusMessage* rep = dbus_->dbus_connection_send_with_reply_and_block(c, req, 5000, &err);
+    DBusError err{};
+    dbus_->dbus_error_init(&err);
+    DBusMessage* rep = dbus_->dbus_connection_send_with_reply_and_block(static_cast<DBusConnection*>(conn_), req, 5000, &err);
     dbus_->dbus_message_unref(req);
     if (!rep || dbus_->dbus_error_is_set(&err)) {
-        LOGE(kTag, "P2PDevice.GroupAdd(freq=%d) failed: %s",
-             freq_mhz, err.message ? err.message : "unknown");
+        // wpa_supplicant says "Did not receive correct message arguments" whatever went wrong.
+        const std::string text = err.message ? err.message : "no reply";
         dbus_->dbus_error_free(&err);
         if (rep) dbus_->dbus_message_unref(rep);
-        return false;
+        return fail("P2PDevice.GroupAdd(freq=" + std::to_string(freq_mhz) + ") refused: " + text +
+                    " (it says so for any reason; the driver knows better)");
     }
     dbus_->dbus_message_unref(rep);
     LOGI(kTag, "P2PDevice.GroupAdd(freq=%d) accepted, waiting for p2p-wlan0-*...", freq_mhz);
 
-    // 3. Poll until p2p-wlan0-* interface and its Group object appear (~100 ms on MCU2).
-    std::string p2p_path;
-    std::string p2p_ifname;
+    // The interface and its Group object appear after about 100 ms.
     std::string group_path;
-    for (int i = 0; i < 40; ++i) {
+    for (int i = 0; i < 40 && group_path.empty(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        for (const auto& p : list_wpa_interfaces()) {
-            std::string ifn = get_prop_str(p, kWpaIface, "Ifname");
-            if (ifn.rfind("p2p-wlan0-", 0) == 0) {
-                std::string gp = get_prop_str(p, kWpaP2pIface, "Group");
-                if (!gp.empty() && gp != "/") {
-                    p2p_path = p;
-                    p2p_ifname = ifn;
-                    group_path = gp;
-                    break;
-                }
-            }
+        for (const auto& p : interfaces()) {
+            const std::string ifn = get_string(p, kWpaIface, "Ifname");
+            if (ifn.rfind("p2p-wlan0-", 0) != 0) continue;
+            info_.dbus_iface_path = p;
+            info_.ifname = ifn;
+            const std::string gp = get_string(p, kWpaP2pIface, "Group");
+            if (gp.empty() || gp == "/") continue;
+            group_path = gp;
+            break; // info_ has to stay with this one
         }
-        if (!group_path.empty()) break;
+    }
+    if (group_path.empty()) {
+        return fail(info_.ifname.empty() ? "no p2p-wlan0-* interface appeared" : info_.ifname + " appeared, but no group on it");
     }
 
-    if (p2p_path.empty() || group_path.empty()) {
-        LOGE(kTag, "Timed out waiting for p2p-wlan0-* Group to come up");
-        info_ = WifiP2pApInfo{};
-        info_.dbus_iface_path = p2p_path;
-        info_.ifname = p2p_ifname;
-        running_ = true;
-        stop();
-        return false;
-    }
-
-    // 4. Read SSID, Passphrase, BSSID, Frequency from Group object.
-    auto ssid_bytes = get_prop_bytes(group_path, kWpaGroupIface, "SSID");
-    std::string passphrase = get_prop_str(group_path, kWpaGroupIface, "Passphrase");
-    auto bssid_bytes = get_prop_bytes(group_path, kWpaGroupIface, "BSSID");
-    uint16_t actual_freq = get_prop_u16(group_path, kWpaGroupIface, "Frequency",
-                                        static_cast<uint16_t>(freq_mhz));
-
-    info_ = WifiP2pApInfo{};
-    info_.ifname = p2p_ifname;
-    info_.dbus_iface_path = p2p_path;
+    const auto ssid_bytes = get_bytes(group_path, kWpaGroupIface, "SSID");
+    const auto bssid_bytes = get_bytes(group_path, kWpaGroupIface, "BSSID");
     info_.ssid.assign(reinterpret_cast<const char*>(ssid_bytes.data()), ssid_bytes.size());
-    info_.passphrase = passphrase;
-    info_.frequency_mhz = actual_freq;
-    info_.channel = freq_mhz_to_channel(actual_freq);
+    info_.passphrase = get_string(group_path, kWpaGroupIface, "Passphrase");
+    info_.frequency_mhz = get_u16(group_path, kWpaGroupIface, "Frequency", static_cast<uint16_t>(freq_mhz));
+    info_.channel = freq_mhz_to_channel(info_.frequency_mhz);
     info_.ip_address = ip_addr;
-    if (bssid_bytes.size() == 6) {
-        std::memcpy(info_.bssid.data(), bssid_bytes.data(), 6);
-    } else {
-        read_iface_mac(p2p_ifname, info_.bssid);
-    }
+    if (bssid_bytes.size() == 6) std::memcpy(info_.bssid.data(), bssid_bytes.data(), 6);
+    else read_iface_mac(info_.ifname, info_.bssid);
+    if (info_.ssid.empty() || info_.passphrase.empty()) return fail("the group has no SSID or passphrase");
 
-    if (info_.ssid.empty() || info_.passphrase.empty()) {
-        LOGE(kTag, "P2P Group came up without SSID/Passphrase");
-        running_ = true;
-        stop();
-        return false;
-    }
-
-    if (!install_ip_and_firewall(info_.ifname, ip_addr, airplay_port)) {
-        running_ = true;
-        stop();
-        return false;
-    }
-
-    running_ = true;
-    LOGI(kTag, "5GHz P2P-GO AP ready: if=%s freq=%u(ch%u) ip=%s",
-         info_.ifname.c_str(), info_.frequency_mhz, info_.channel,
-         info_.ip_address.c_str());
+    if (!install_ip_and_firewall(info_.ifname, ip_addr, airplay_port)) return fail("address or firewall refused");
+    LOGI(kTag, "P2P group ready: if=%s freq=%u (channel %u) ip=%s", info_.ifname.c_str(), info_.frequency_mhz,
+         info_.channel, info_.ip_address.c_str());
     return true;
+}
+
+bool WifiP2pAp::group_exists() {
+    if (info_.dbus_iface_path.empty() || !connect()) return false;
+    const std::string gp = get_string(info_.dbus_iface_path, kWpaP2pIface, "Group");
+    return !gp.empty() && gp != "/" && get_string(info_.dbus_iface_path, kWpaIface, "Ifname") == info_.ifname;
 }
 
 bool WifiP2pAp::install_ip_and_firewall(const std::string& ifname, const std::string& ip_addr,
@@ -470,47 +442,54 @@ void WifiP2pAp::remove_firewall() {
     firewall_rules_.clear();
 }
 
-void WifiP2pAp::stop() {
-    if (!running_) return;
-    running_ = false;
-
-    remove_firewall();
-
-    if (conn_ && dbus_ && !info_.dbus_iface_path.empty()) {
-        auto* c = static_cast<DBusConnection*>(conn_);
-        // 1. Disable AP on the P2P group interface
-        if (DBusMessage* req = dbus_->dbus_message_new_method_call(
-                kWpaDest, info_.dbus_iface_path.c_str(), kWpaIface, "Disconnect")) {
-            DBusError err{};
-            dbus_->dbus_error_init(&err);
-            if (DBusMessage* rep = dbus_->dbus_connection_send_with_reply_and_block(c, req, 3000, &err)) {
-                dbus_->dbus_message_unref(rep);
-            }
-            dbus_->dbus_message_unref(req);
-            dbus_->dbus_error_free(&err);
-        }
-        // 2. Remove the P2P group interface from wpa_supplicant
-        if (DBusMessage* req = dbus_->dbus_message_new_method_call(
-                kWpaDest, kWpaRootPath, kWpaRootIface, "RemoveInterface")) {
-            DBusMessageIter it{};
-            dbus_->dbus_message_iter_init_append(req, &it);
-            const char* obj = info_.dbus_iface_path.c_str();
-            dbus_->dbus_message_iter_append_basic(&it, kDbusTypeObjectPath, &obj);
-            DBusError err{};
-            dbus_->dbus_error_init(&err);
-            if (DBusMessage* rep = dbus_->dbus_connection_send_with_reply_and_block(c, req, 3000, &err)) {
-                dbus_->dbus_message_unref(rep);
-            }
-            dbus_->dbus_message_unref(req);
-            dbus_->dbus_error_free(&err);
-        }
-        // 3. Remove residual kernel P2P-GO netdev if still present
-        if (!info_.ifname.empty()) {
-            run_cmd("iw dev " + info_.ifname + " del 2>/dev/null || true");
-            LOGI(kTag, "P2P-GO %s torn down cleanly", info_.ifname.c_str());
+// P2PDevice.Disconnect on the group's own interface is wpa_supplicant's regular removal: it also has the
+// driver remove its interface. On wlan0 the same call would only disconnect the car from its Wi-Fi.
+void WifiP2pAp::remove_group(const std::string& path, const std::string& ifname) {
+    if (ifname.rfind("p2p-wlan0-", 0) != 0) return;
+    const std::string sys = "/sys/class/net/" + ifname;
+    const auto gone = [&] { return ::access(sys.c_str(), F_OK) != 0; };
+    const uint64_t t = now_ms();
+    std::string err;
+    if (!path.empty() && connect()) {
+        if (!call(path, kWpaP2pIface, "Disconnect", "", &err)) LOGW(kTag, "Disconnect(%s): %s", ifname.c_str(), err.c_str());
+        for (int i = 0; i < 20 && !gone(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!gone()) {
+            LOGW(kTag, "%s is still there, removing it the hard way", ifname.c_str());
+            call(kWpaRootPath, kWpaRootIface, "RemoveInterface", path, &err);
         }
     }
+    if (!gone()) run_cmd("iw dev " + ifname + " del 2>/dev/null || true");
+    LOGI(kTag, "%s %s after %llu ms", ifname.c_str(), gone() ? "removed" : "COULD NOT BE REMOVED",
+         static_cast<unsigned long long>(now_ms() - t));
+}
+
+void WifiP2pAp::remove() {
+    remove_firewall();
+    if (!info_.ifname.empty()) remove_group(info_.dbus_iface_path, info_.ifname);
     info_ = WifiP2pApInfo{};
+}
+
+void WifiP2pAp::forget() {
+    remove_firewall();
+    info_ = WifiP2pApInfo{};
+}
+
+void WifiP2pAp::remove_stale() {
+    if (connect()) {
+        for (const auto& p : interfaces()) {
+            const std::string ifn = get_string(p, kWpaIface, "Ifname");
+            if (ifn.rfind("p2p-wlan0-", 0) != 0) continue;
+            LOGW(kTag, "%s is left over from before, removing it", ifn.c_str());
+            remove_group(p, ifn);
+        }
+    }
+    // What wpa_supplicant does not know (any more).
+    if (DIR* d = ::opendir("/sys/class/net")) {
+        std::vector<std::string> left;
+        while (const dirent* e = ::readdir(d)) if (std::string(e->d_name).rfind("p2p-wlan0-", 0) == 0) left.push_back(e->d_name);
+        ::closedir(d);
+        for (const auto& ifn : left) remove_group("", ifn);
+    }
 }
 
 } // namespace carplay::wireless

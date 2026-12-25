@@ -21,8 +21,8 @@ struct WifiP2pApInfo {
 // Converts 2.4/5 GHz center frequency in MHz to IEEE 802.11 channel number.
 uint8_t freq_mhz_to_channel(uint16_t freq_mhz);
 
-// Controls factory wpa_supplicant's P2P-GO concurrent 5 GHz AP over system D-Bus
-// (dynamically loads libdbus-1.so.3, zero extra build-time headers required).
+// The factory wpa_supplicant's P2P group as a 5 GHz access point next to the car's own Wi-Fi client, over
+// D-Bus (loads libdbus-1.so.3 at run time). Single steps only; when to do what is up to Hotspot.
 class WifiP2pAp {
 public:
     WifiP2pAp() = default;
@@ -31,20 +31,35 @@ public:
     WifiP2pAp(const WifiP2pAp&) = delete;
     WifiP2pAp& operator=(const WifiP2pAp&) = delete;
 
-    // Starts P2P-GO on `freq_mhz` (default 5745 MHz, ch 149 non-DFS), configures `ip_addr/24`,
-    // and admits what CarPlay needs on the p2p interface: DHCP, mDNS, AirPlay (`airplay_port` and
-    // the port range of PosixNetStack). Anything else is up to the factory firewall.
-    bool start(int freq_mhz = 5745, const std::string& ip_addr = "192.168.77.1",
-               uint16_t airplay_port = 7000);
+    // Starts a group on `freq_mhz`, configures `ip_addr`/24 and admits what CarPlay needs on its
+    // interface: DHCP, mDNS, AirPlay (`airplay_port` and the port range of PosixNetStack). Anything
+    // else is up to the factory firewall. A failure is not undone: see error(), then remove().
+    bool create(int freq_mhz, const std::string& ip_addr, uint16_t airplay_port);
+    const std::string& error() const { return error_; }
 
-    // Removes the iptables rules and calls P2PDevice.Disconnect() to restore factory Wi-Fi state.
-    void stop();
+    // Has wpa_supplicant remove the group, and with it the driver's interface.
+    void remove();
+    // For a group that is gone already: only the firewall rules are left to remove.
+    void forget();
+    // Groups left behind by a run that was killed.
+    void remove_stale();
 
-    bool is_running() const { return running_; }
+    bool group_exists(); // according to wpa_supplicant
     const WifiP2pApInfo& info() const { return info_; }
 
 private:
     bool load_dbus();
+    bool connect();
+    bool fail(std::string why);
+    // False if there was an error, which is in `error` then.
+    bool call(const std::string& path, const char* iface, const char* method, const std::string& object_arg,
+              std::string* error);
+    void* get_property(const std::string& path, const char* iface, const char* prop); // DBusMessage*, to unref
+    std::string get_string(const std::string& path, const char* iface, const char* prop);
+    std::vector<uint8_t> get_bytes(const std::string& path, const char* iface, const char* prop);
+    uint16_t get_u16(const std::string& path, const char* iface, const char* prop, uint16_t def);
+    std::vector<std::string> interfaces();
+    void remove_group(const std::string& path, const std::string& ifname);
     bool install_ip_and_firewall(const std::string& ifname, const std::string& ip_addr, uint16_t airplay_port);
     void remove_firewall();
 
@@ -53,9 +68,8 @@ private:
     DbusApi* dbus_ = nullptr;
     void* conn_ = nullptr; // DBusConnection*
 
-    bool running_ = false;
     std::vector<std::string> firewall_rules_; // as installed, without the -A/-D
-    std::string wlan0_dbus_path_;
+    std::string error_;
     WifiP2pApInfo info_;
 };
 

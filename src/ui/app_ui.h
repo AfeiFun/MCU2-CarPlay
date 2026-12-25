@@ -37,6 +37,7 @@ public:
         WirelessPairing,
         WirelessConnecting,
         WirelessUnavailable,
+        FactoryPaired,      // the phone has to be removed from the car's own Bluetooth first
     };
     enum class Hit {
         None, OpenSettings, Done, Connection, Size, Fps, Codec, PairWireless, TogglePhone,
@@ -68,12 +69,17 @@ public:
         const Canvas* panel = nullptr;
         bool panel_changed = false;
         RectF panel_rect; // window pixels, includes the slide animation
+        const Canvas* alert = nullptr; // a message on top of everything, also of CarPlay
+        bool alert_changed = false;
+        RectF alert_rect;
     };
 
     AppUi(std::string font_path, UiActions actions);
 
     void set_saved_settings(const Settings& s);
     void set_phase(LinkPhase p); // the cable
+    void set_blocked_phone(std::string name); // whom LinkPhase::Blocked is about
+    void set_car_name(std::string name);      // what phones list the car as, for the same page
     void set_wireless(const WirelessStatus& s);
     // The ids of the pairings in use right now: the phone on the cable, and the one connected (or
     // being connected) over the air. Those cannot be forgotten.
@@ -82,11 +88,14 @@ public:
     void set_video_info(const std::string& codec);
     void set_in_call(bool in_call);
     void show_notice(std::string text); // for a moment, at the foot of the drawer
+    void show_alert(std::string text);  // for some seconds, on top of whatever is showing
 
     void open_panel();
     void close_panel();
     // True while touches belong to our UI instead of the phone.
     bool wants_touch() const;
+    // True while an alert has to be on screen, also over a CarPlay picture that does not change.
+    bool has_alert(uint64_t now_ms) const;
     // Contacts in view-area pixels, as produced by TouchInput. Empty = gesture cancelled.
     void on_touch(const std::vector<HidTouchContact>& contacts);
 
@@ -101,9 +110,13 @@ private:
         WirelessStatus pairing;  // only filled in for WirelessPairing
         bool first_time = false; // no phone has been connected by cable yet: explain it
         std::string notice;
+        std::string phone, car;  // FactoryPaired
+        bool on_cable = false;   // FactoryPaired: it is the one on the cable
+        WirelessIssue issue = WirelessIssue::None; // WirelessUnavailable
         bool operator==(const PageView& o) const {
             return w == o.w && h == o.h && page == o.page && pairing == o.pairing &&
-                   first_time == o.first_time && notice == o.notice;
+                   first_time == o.first_time && notice == o.notice && phone == o.phone && car == o.car &&
+                   on_cable == o.on_cable && issue == o.issue;
         }
     };
     struct PanelView {
@@ -160,6 +173,8 @@ private:
     };
     static Steps cable_steps(int active);
     static Steps pairing_steps(const WirelessStatus& s);
+    static Steps forget_steps(const std::string& phone, const std::string& car, bool on_cable);
+    void draw_alert(const std::string& text, int win_w, int win_h);
     float draw_steps(Canvas* c, const Steps& steps, float x, float y, float w, float size); // returns the height
     std::vector<HitBox> draw_page(const PageView& v, std::vector<Dot>& anchors); // returns the buttons
     PanelLayout draw_panel(const PanelView& v);
@@ -175,6 +190,10 @@ private:
     LinkPhase phase_ = LinkPhase::WaitingUsb;
     WirelessStatus wireless_;
     uint64_t phase_since_ = 0;
+    std::string blocked_phone_;
+    std::string car_name_;
+    std::string alert_;
+    uint64_t alert_until_ = 0;
     std::vector<PairedPhone> phones_;
     std::string wired_in_use_, wireless_in_use_;
     bool session_active_ = false;
@@ -213,7 +232,9 @@ private:
     std::vector<HitBox> panel_hits_;
 
     // Render thread only
-    Canvas page_canvas_, panel_canvas_;
+    Canvas page_canvas_, panel_canvas_, alert_canvas_;
+    std::string drawn_alert_;
+    int drawn_alert_w_ = 0, drawn_alert_h_ = 0; // of the window
     PageView drawn_page_;
     PanelView drawn_panel_;
     std::vector<Dot> dot_anchors_;

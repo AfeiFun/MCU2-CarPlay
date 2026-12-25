@@ -91,6 +91,12 @@ public:
                                                 const std::atomic<bool>& cancel_flag,
                                                 bool may_pair = true);
 
+    // Asked in a trusted session, before CarPlay is requested, with the phone's Bluetooth address ("" if
+    // it does not say). False stops open_carkit there, and refused() tells so.
+    using AdmitCb = std::function<bool(const std::string& bt_address)>;
+    void set_admit(AdmitCb cb) { admit_ = std::move(cb); }
+    bool refused() const { return refused_; }
+
 private:
     std::optional<PlistValue> request(UsbmuxTlsStream& ch, const PlistValue& req, int timeout_ms = 10000);
     std::optional<LockdownPairRecord> pair_new(const std::atomic<bool>& cancel_flag);
@@ -100,6 +106,8 @@ private:
     UsbmuxHost& mux_;
     std::string pairings_dir_;
     StatusCb on_status_;
+    AdmitCb admit_;
+    bool refused_ = false;
 };
 
 } // namespace carplay

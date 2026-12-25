@@ -310,6 +310,12 @@ void save_shot(const std::string& name, const AppUi::Frame& f, int w, int h) {
             over(x + int(f.panel_rect.x), y + int(f.panel_rect.y), s[0], s[1], s[2], s[3] / 255.0f);
         }
     }
+    if (f.alert) {
+        for (int y = 0; y < f.alert->height(); ++y) for (int x = 0; x < f.alert->width(); ++x) {
+            const uint8_t* s = f.alert->data() + (static_cast<size_t>(y) * f.alert->width() + x) * 4;
+            over(x + int(f.alert_rect.x), y + int(f.alert_rect.y), s[0], s[1], s[2], s[3] / 255.0f);
+        }
+    }
     std::ofstream out(g_shots + "/" + name + ".ppm", std::ios::binary);
     out << "P6\n" << w << " " << h << "\n255\n";
     for (float v : px) out.put(static_cast<char>(static_cast<uint8_t>(std::min(255.0f, v))));
@@ -663,6 +669,32 @@ void test_short_lived_messages() {
     std::printf("[PASS] test_short_lived_messages\n");
 }
 
+// On top of CarPlay, for some seconds, without taking touches.
+void test_alert() {
+    Harness x(1180, 1040);
+    x.video = true;
+    x.ui.set_session(true, "小明的 iPhone", 60);
+    x.t = now_ms();
+    CHECK(!x.settle().alert && !x.ui.has_alert(x.t));
+    x.ui.show_alert("没有收到麦克风声音，对方可能听不见你说话");
+    x.t = now_ms();
+    AppUi::Frame f = x.ui.prepare(x.w, x.h, true, x.t);
+    CHECK(f.alert && f.alert_changed && !f.page && !x.ui.wants_touch());
+    CHECK(x.ui.has_alert(x.t)); // the renderer draws for it, even if the phone sends no new picture
+    CHECK(f.alert_rect.x > 0 && f.alert_rect.right() < x.w && f.alert_rect.y > 0 && f.alert_rect.bottom() < x.h / 3);
+    f = x.ui.prepare(x.w, x.h, true, x.t += 100);
+    CHECK(f.alert && !f.alert_changed);
+    save_shot("alert-microphone", f, x.w, x.h);
+    x.ui.show_alert("电话正在使用车机蓝牙，不是 CarPlay。请在手机通话界面点“音频”，选择 CarPlay");
+    f = x.ui.prepare(x.w, x.h, true, x.t += 100);
+    CHECK(f.alert && f.alert_changed && f.alert_rect.right() < x.w);
+    save_shot("alert-factory-call", f, x.w, x.h);
+    f = x.ui.prepare(x.w, x.h * 2 / 3, true, x.t += 100); // its size follows the window's height
+    CHECK(f.alert && f.alert_changed);
+    CHECK(!x.ui.prepare(x.w, x.h, true, x.t + 13000).alert && !x.ui.has_alert(x.t + 13000));
+    std::printf("[PASS] test_alert\n");
+}
+
 void test_connection_mode() {
     const std::vector<PairedPhone> phones = {{"小明的 iPhone", "A", "bt:11:22:33:44:55:66"}};
     Harness x(1180, 1040);
@@ -678,6 +710,9 @@ void test_connection_mode() {
     using W = WirelessPhase;
     const auto pairing = [](const char* code) { return WirelessStatus{W::Pairing, "Tesla Model 3", code}; };
     const auto air = [](W phase) { return WirelessStatus{phase, "", ""}; };
+    using I = WirelessIssue;
+    const auto trouble = [](I issue) { WirelessStatus s; s.phase = W::Unavailable; s.issue = issue; s.phone = "小红的 iPhone"; return s; };
+    x.ui.set_blocked_phone("小明的 iPhone");
     // What the waiting page says for both links together.
     const std::tuple<LinkPhase, WirelessStatus, P, const char*> pages[] = {
         {LinkPhase::WaitingUsb, air(W::Off), P::WaitingUsb, nullptr},
@@ -685,6 +720,14 @@ void test_connection_mode() {
         {LinkPhase::WaitingUsb, air(W::NoPhone), P::WirelessNoPhone, "wireless-no-phone"},
         {LinkPhase::WaitingUsb, air(W::Connecting), P::WirelessConnecting, "wireless-connecting"},
         {LinkPhase::WaitingUsb, air(W::Unavailable), P::WirelessUnavailable, "wireless-unavailable"},
+        {LinkPhase::WaitingUsb, trouble(I::Bluetooth), P::WirelessUnavailable, "wireless-no-bluetooth"},
+        {LinkPhase::WaitingUsb, trouble(I::Hotspot), P::WirelessUnavailable, "wireless-no-hotspot"},
+        {LinkPhase::WaitingUsb, trouble(I::WifiOff), P::WirelessUnavailable, "wireless-wifi-off"},
+        {LinkPhase::WaitingUsb, trouble(I::WifiJoined), P::WirelessUnavailable, "wireless-wifi-joined"},
+        {LinkPhase::WaitingUsb, trouble(I::FactoryPairing), P::FactoryPaired, "blocked-wireless"},
+        {LinkPhase::Blocked, air(W::Off), P::FactoryPaired, "blocked-cable"},
+        {LinkPhase::Blocked, air(W::Waiting), P::FactoryPaired, nullptr},
+        {LinkPhase::Blocked, air(W::Connecting), P::WirelessConnecting, nullptr}, // someone else's
         {LinkPhase::WaitingUsb, pairing(""), P::WirelessPairing, "wireless-pairing"},
         {LinkPhase::WaitingUsb, pairing("042137"), P::WirelessPairing, "wireless-passkey"},
         {LinkPhase::Connecting, air(W::Waiting), P::Connecting, nullptr},
@@ -703,6 +746,30 @@ void test_connection_mode() {
         Harness big(1920, 1040);
         big.ui.set_wireless(air(W::Waiting));
         save_shot("page-wireless-waiting-1920x1040", big.settle(), big.w, big.h);
+    }
+
+    {
+        // The car's own Bluetooth knows phones: said before the user picks one.
+        WirelessStatus s = pairing("");
+        s.phone = "小红的 iPhone、小明的 iPhone";
+        save_shot("page-wireless-pairing-known", show(LinkPhase::WaitingUsb, s), x.w, x.h);
+        Harness big(1920, 1040);
+        big.ui.set_blocked_phone("小红的 iPhone");
+        big.ui.set_phase(LinkPhase::Blocked);
+        save_shot("page-blocked-cable-1920x1040", big.settle(), big.w, big.h);
+        big.ui.set_car_name("一辆名字特别特别特别长的特斯拉 Model 3 Performance");
+        big.t += 1000;
+        CHECK(big.ui.prepare(big.w, big.h, false, big.t).page_changed);
+        save_shot("page-blocked-cable-long-name", big.settle(), big.w, big.h);
+    }
+    {
+        // No access point right after pairing is not the Bluetooth's fault: no message about that.
+        show(LinkPhase::WaitingUsb, pairing("042137"));
+        x.ui.set_wireless(trouble(I::Hotspot));
+        x.t = now_ms();
+        const AppUi::Frame with = x.settle();
+        x.t += 5000; // a message would be over by now and change the page
+        CHECK(with.page_kind == P::WirelessUnavailable && !x.ui.prepare(x.w, x.h, false, x.t).page_changed);
     }
 
     // The page itself offers to add a phone, and to stop again.
@@ -809,6 +876,7 @@ int main(int argc, char** argv) {
     test_drawer_over_video();
     test_short_lived_messages();
     test_connection_mode();
+    test_alert();
     std::printf("ALL UI UNIT TESTS PASSED!\n");
     return 0;
 }

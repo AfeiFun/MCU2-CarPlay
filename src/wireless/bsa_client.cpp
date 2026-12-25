@@ -589,6 +589,7 @@ void BsaClient::disable_dg() {
 
 bool BsaClient::open_rfcomm(const BdAddr& target, const std::array<uint8_t, 16>& uuid128,
                             int timeout_ms, const CancelFn& cancelled) {
+    last_open_status_ = 0xffff;
     if (!enable_dg()) return false;
     close_rfcomm();
     drop_late_open();
@@ -619,8 +620,8 @@ bool BsaClient::open_rfcomm(const BdAddr& target, const std::array<uint8_t, 16>&
 
     int st = sym_->BSA_DgOpen(&p);
     if (st != 0) {
-        LOGE(kTag, "BSA_DgOpen failed synchronously: status=%d",
-             st);
+        last_open_status_ = static_cast<unsigned>(st);
+        LOGE(kTag, "BSA_DgOpen failed synchronously: status=%d", st);
         return false;
     }
     LOGI(kTag, "BSA_DgOpen(iAP2 UUID) pending...");
@@ -640,8 +641,9 @@ bool BsaClient::open_rfcomm(const BdAddr& target, const std::array<uint8_t, 16>&
         ch = uipc_channel_;
     }
 
+    last_open_status_ = open_status;
     if (open_status != 0) {
-        LOGE(kTag, "BSA_DG_OPEN_EVT failed: status=%u", open_status);
+        LOGW(kTag, "BSA_DG_OPEN_EVT failed: status=%u", open_status);
         return false;
     }
 

@@ -32,6 +32,8 @@ public:
     // A session came up over this pairing. The ids are the phone's (see SessionPhone).
     void remember(const std::string& pairing_id, const std::string& name,
                   const std::string& controller_id = "", const std::string& device_id = "");
+    // The phone's Bluetooth address as far as an earlier session over this pairing told; "" if not.
+    std::string bluetooth_address(const std::string& pairing_id) const;
     // Removes a cable pairing; of a wireless one what is kept here.
     bool forget(const std::string& pairing_id);
 

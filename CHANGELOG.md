@@ -1,5 +1,17 @@
 # 更新日志
 
+## 0.9.3 - 2026-12-26
+
+修复车辆没有订阅高级车载娱乐服务包且未连接 Wi-Fi 时，打开 CarPlay 显示车机提示而无法进入画面的问题。
+
+### 修复
+
+- **无高级娱乐包且未连 Wi-Fi 时无法打开 CarPlay**：`webapp.json` 此前缺少 `"allowedWithBaseConnectivity": true`，导致车机界面在没有高级车载娱乐服务包且未连 Wi-Fi 时覆盖一层提示（要求购买订阅包或连接 Wi-Fi）。补齐该字段后，即使车辆完全离线也能正常打开 CarPlay。
+
+### 升级
+
+用新的安装包重复 README 里的[第 2、3 步](README.md#2-传到车机)，证书、配对记录和设置都会保留。由于本次更新涉及菜单配置文件 `webapp.json`，如果之前已经注册过图标，升级后运行一次 `sh /home/thirdparty/carplay/scripts/start-carplay.sh --refresh-icon`（中控屏会黑屏约 10 秒），或在重启车机后再运行 `start-carplay.sh` 生效。
+
 ## 0.9.2 - 2026-12-26
 
 主要解决无线 CarPlay 的三个问题：用过之后车机 Wi-Fi 失灵、手机忘记配对后车机蓝牙反复重置，以及车机休眠唤醒后要等很久才连接。现在无线 CarPlay 也可以和车机 Wi-Fi 同时使用。

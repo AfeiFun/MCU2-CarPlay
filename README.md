@@ -15,7 +15,7 @@
 
 各版本的变化见[更新日志](CHANGELOG.md)。
 
-当前是**非正式版本（0.9.2）**。有线和无线连接在我自己的车上用过，无线与车机 Wi-Fi 共存、重新配对也用 iPhone 实测过；但这个安装包还没有做过完整的实车验证。
+当前是**非正式版本（0.9.3）**。有线和无线连接在我自己的车上用过，无线与车机 Wi-Fi 共存、重新配对也用 iPhone 实测过；0.9.3 在此基础上修复了无高级娱乐包且未连 Wi-Fi 时无法打开 CarPlay 的问题。
 
 这个项目是我为自己的车做的，分享出来供有需要的人参考：
 
@@ -51,13 +51,13 @@
 
 ## 安装
 
-下面的命令在 Windows（PowerShell）、macOS 和 Linux 上都一样。把 `<车机地址>` 换成你的，`0.9.2` 换成实际下载的版本。
+下面的命令在 Windows（PowerShell）、macOS 和 Linux 上都一样。把 `<车机地址>` 换成你的，`0.9.3` 换成实际下载的版本。
 
 ### 1. 准备三个文件
 
 放在电脑的同一个文件夹里：
 
-- `MCU2-CarPlay-0.9.2.tar.gz`：从 [Releases](https://github.com/DooperJ/MCU2-CarPlay/releases) 页面下载，不用解压
+- `MCU2-CarPlay-0.9.3.tar.gz`：从 [Releases](https://github.com/DooperJ/MCU2-CarPlay/releases) 页面下载，不用解压
 - `certificate.p7b`：你的 MFi 配件证书，见 [MFi 证书](#mfi-证书)
 - `identity.pk8`：对应的私钥
 
@@ -67,7 +67,7 @@
 
 ```sh
 ssh root@<车机地址> "mkdir -p /tmp/carplay && chmod 700 /tmp/carplay"
-scp MCU2-CarPlay-0.9.2.tar.gz certificate.p7b identity.pk8 root@<车机地址>:/tmp/carplay/
+scp MCU2-CarPlay-0.9.3.tar.gz certificate.p7b identity.pk8 root@<车机地址>:/tmp/carplay/
 ```
 
 如果 `scp` 报 `subsystem request failed`，改用 `scp -O` 再试。
@@ -78,7 +78,7 @@ scp MCU2-CarPlay-0.9.2.tar.gz certificate.p7b identity.pk8 root@<车机地址>:/
 
 ```sh
 cd /tmp/carplay
-tar -xzf MCU2-CarPlay-0.9.2.tar.gz
+tar -xzf MCU2-CarPlay-0.9.3.tar.gz
 sh MCU2-CarPlay/install.sh
 sh /home/thirdparty/carplay/scripts/start-carplay.sh
 ```
@@ -256,5 +256,5 @@ A native CarPlay receiver that runs directly on the Tesla Model 3 Intel MCU2 hea
 - **Install:** copy the package from Releases together with `certificate.p7b` and `identity.pk8` into `/tmp/carplay/` on the car, unpack it there, then run `sh MCU2-CarPlay/install.sh` and `sh /home/thirdparty/carplay/scripts/start-carplay.sh`. Run the latter again after every reboot of the head unit.
 - **Building from source** is optional and needs Ubuntu 24.04, because the program links against the libraries on the car.
 - **Wireless** relaxes the seccomp sandbox of the car's Bluetooth service at runtime. The patch is applied automatically when wireless is enabled, has no automatic rollback, and is undone by `bsa-dg-overlay.sh revert` or a reboot.
-- **Status:** unofficial 0.9.2 pre-release; this package has not been fully verified in a car. No new features are planned unless I need them myself. Reports of clear bugs are welcome, and so are forks.
+- **Status:** unofficial 0.9.3 pre-release; fixes opening CarPlay without Premium Connectivity or Wi-Fi. No new features are planned unless I need them myself. Reports of clear bugs are welcome, and so are forks.
 - Personal experiment, not affiliated with Apple or Tesla. Use at your own risk, and only while parked.

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(tesla_carplay VERSION 0.9.2 LANGUAGES C CXX)
+project(tesla_carplay VERSION 0.9.3 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)

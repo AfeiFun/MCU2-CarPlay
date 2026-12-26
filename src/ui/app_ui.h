@@ -23,6 +23,10 @@ struct UiActions {
     std::function<void(const std::string& wired_id, const std::string& wireless_id)> forget_phone;
     // Make the car visible to a new wireless phone, or stop that.
     std::function<void(bool on)> pair_wireless;
+    // Call the paired phone now. call_unanswered() if it does not answer.
+    std::function<void()> connect_wireless;
+    // Switch the car's Wi-Fi on. wifi_stays_off() if that does not work.
+    std::function<void()> switch_wifi_on;
 };
 
 // Waiting page and settings drawer: state, layout, touch handling and drawing (into memory;
@@ -33,6 +37,7 @@ public:
     enum class Page {
         WaitingUsb, WaitingTrust, Connecting, Applying, Failed,
         WaitingAny,         // the cable or the paired phone over the air, whichever comes first
+        WaitingBluetooth,   // the car's Bluetooth service is not ready yet
         WirelessNoPhone,    // wireless is on, but there is no phone for it yet
         WirelessPairing,
         WirelessConnecting,
@@ -40,9 +45,9 @@ public:
         FactoryPaired,      // the phone has to be removed from the car's own Bluetooth first
     };
     enum class Hit {
-        None, OpenSettings, Done, Connection, Size, Fps, Codec, PairWireless, TogglePhone,
+        None, OpenSettings, Done, Connection, Size, Fps, Codec, PairWireless, ConnectWireless, SwitchWifiOn, TogglePhone,
         ForgetWired, ForgetWireless, ForgetAll, // index = phone
-        ToggleAdvanced, BgRender, MediaPanel, ToggleStatus, Apply
+        ToggleAdvanced, BgRender, MediaPanel, ToggleStatus, Apply, CloseNote
     };
 
     struct HitBox {
@@ -87,13 +92,20 @@ public:
     void set_session(bool active, const std::string& phone_name, int fps, LinkKind link = LinkKind::Wired);
     void set_video_info(const std::string& codec);
     void set_in_call(bool in_call);
+    void call_unanswered(); // after UiActions::connect_wireless
+    void wifi_stays_off();  // after UiActions::switch_wifi_on
     void show_notice(std::string text); // for a moment, at the foot of the drawer
     void show_alert(std::string text);  // for some seconds, on top of whatever is showing
+    // CarPlay shares a 2.4 GHz channel with the car's Wi-Fi: says so until the user closes it or it is
+    // over. Another number = another time, to be shown again; 0 = not (any more).
+    void set_slow_wifi(int time);
 
     void open_panel();
     void close_panel();
     // True while touches belong to our UI instead of the phone.
     bool wants_touch() const;
+    // A touch that begins here is for the message on top of the picture, wherever it goes then.
+    bool on_note(const HidTouchContact& c) const;
     // True while an alert has to be on screen, also over a CarPlay picture that does not change.
     bool has_alert(uint64_t now_ms) const;
     // Contacts in view-area pixels, as produced by TouchInput. Empty = gesture cancelled.
@@ -113,10 +125,12 @@ private:
         std::string phone, car;  // FactoryPaired
         bool on_cable = false;   // FactoryPaired: it is the one on the cable
         WirelessIssue issue = WirelessIssue::None; // WirelessUnavailable
+        bool calling = false;    // WaitingAny: the user asked for it
+        bool switching = false;  // WirelessUnavailable, WifiOff: so did they
         bool operator==(const PageView& o) const {
             return w == o.w && h == o.h && page == o.page && pairing == o.pairing &&
                    first_time == o.first_time && notice == o.notice && phone == o.phone && car == o.car &&
-                   on_cable == o.on_cable && issue == o.issue;
+                   on_cable == o.on_cable && calling == o.calling && switching == o.switching && issue == o.issue;
         }
     };
     struct PanelView {
@@ -174,7 +188,8 @@ private:
     static Steps cable_steps(int active);
     static Steps pairing_steps(const WirelessStatus& s);
     static Steps forget_steps(const std::string& phone, const std::string& car, bool on_cable);
-    void draw_alert(const std::string& text, int win_w, int win_h);
+    void draw_alert(const std::string& text, bool button, int win_w, int win_h);
+    bool shows_note_locked(uint64_t now) const { return slow_wifi_ != 0 && slow_wifi_ != slow_wifi_closed_ && now >= alert_until_; }
     float draw_steps(Canvas* c, const Steps& steps, float x, float y, float w, float size); // returns the height
     std::vector<HitBox> draw_page(const PageView& v, std::vector<Dot>& anchors); // returns the buttons
     PanelLayout draw_panel(const PanelView& v);
@@ -194,6 +209,11 @@ private:
     std::string car_name_;
     std::string alert_;
     uint64_t alert_until_ = 0;
+    int slow_wifi_ = 0, slow_wifi_closed_ = 0;
+    RectF note_rect_; // on screen now, window pixels; w = 0: none
+    bool calling_ = false; // the user wants the phone called and has not heard back
+    uint64_t calling_until_ = 0;
+    uint64_t switching_until_ = 0; // the car's Wi-Fi is being switched on
     std::vector<PairedPhone> phones_;
     std::string wired_in_use_, wireless_in_use_;
     bool session_active_ = false;

@@ -24,10 +24,12 @@ enum class WirelessPhase {
 // Why it is Unavailable.
 enum class WirelessIssue {
     None,
-    Bluetooth,      // the car's Bluetooth service cannot be reached
+    BluetoothStarting, // the car's Bluetooth service is not ready yet, as after every sleep of the car
+    Bluetooth,      // it is still not ready after a long time
     Hotspot,        // no access point; tried again when the user looks
     WifiOff,        // the car's Wi-Fi is switched off
-    WifiJoined,     // the car is connected to a Wi-Fi
+    PhoneForgot,    // the phone has no pairing with this car any more: it has to be paired again
+    NotAllowed,     // the phone answers, but does not offer wireless CarPlay to this car
     FactoryPairing, // the phone is also paired with the car's own Bluetooth
 };
 
@@ -35,8 +37,8 @@ struct WirelessStatus {
     WirelessPhase phase = WirelessPhase::Off;
     std::string car_name; // Pairing: what the phone lists the car as
     std::string passkey;  // Pairing: the code to compare; empty until a phone asks
-    WirelessIssue issue = WirelessIssue::None;
-    std::string phone = {}; // FactoryPairing: its name. Pairing: the phones the car's own Bluetooth knows
+    WirelessIssue issue = WirelessIssue::None; // Unavailable; Pairing: BluetoothStarting or None
+    std::string phone = {}; // FactoryPairing, PhoneForgot, NotAllowed: its name. Pairing: the phones the car's own Bluetooth knows
 
     bool operator==(const WirelessStatus& o) const {
         return phase == o.phase && car_name == o.car_name && passkey == o.passkey && issue == o.issue &&

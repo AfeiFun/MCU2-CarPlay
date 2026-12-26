@@ -15,18 +15,21 @@ public:
     using Contacts = std::vector<HidTouchContact>;
     using Sink = std::function<void(const Contacts&)>;
 
-    TouchRouter(std::function<bool()> ui_active, Sink to_phone, Sink to_ui);
+    // `on_note`: does a gesture that begins here belong to something small on top of the phone's picture?
+    TouchRouter(std::function<bool()> ui_active, Sink to_phone, Sink to_ui,
+                std::function<bool(const HidTouchContact&)> on_note = nullptr);
 
     void route(const Contacts& contacts); // empty = the window went away, gesture cancelled
     // Call after the UI opened without a touch: lifts fingers the phone still believes are down.
     void ui_opened();
 
 private:
-    enum class Owner { None, Phone, Ui, Nobody };
+    enum class Owner { None, Phone, Ui, Note, Nobody };
     void release_phone_locked();
 
     std::function<bool()> ui_active_;
     Sink to_phone_, to_ui_;
+    std::function<bool(const HidTouchContact&)> on_note_;
     std::mutex mu_;
     Owner owner_ = Owner::None;
     Contacts last_phone_;

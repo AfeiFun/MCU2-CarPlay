@@ -17,6 +17,8 @@ constexpr uint64_t kConnectTimeoutMs = 45000; // "connecting" this long is shown
 constexpr uint64_t kReplugGraceMs = 10000;    // phone away this long while applying = unplugged
 constexpr uint64_t kConfirmMs = 4000;
 constexpr uint64_t kNoticeMs = 3500;
+constexpr uint64_t kSwitchingMs = 25000; // the same for the car's Wi-Fi
+constexpr uint64_t kCallingMs = 60000; // no news of the call for so long: the button is back
 constexpr uint64_t kAlertMs = 12000;
 constexpr uint64_t kResizeSettleMs = 120;
 constexpr float kOpenMs = 240, kCloseMs = 200;
@@ -132,15 +134,36 @@ void AppUi::show_alert(std::string text) {
     alert_until_ = now_ms() + kAlertMs;
 }
 
+void AppUi::set_slow_wifi(int time) {
+    std::lock_guard<std::mutex> lk(mu_);
+    slow_wifi_ = time;
+}
+
 void AppUi::set_wireless(const WirelessStatus& s) {
     std::lock_guard<std::mutex> lk(mu_);
     const bool pairing_over = wireless_.phase == WirelessPhase::Pairing && s.phase != WirelessPhase::Pairing;
     // Only what the page or the drawer does not say anyway.
     if (pairing_over && s.issue == WirelessIssue::Bluetooth) {
-        notice_ = "车机蓝牙暂时不可用，请稍后再试";
+        notice_ = "蓝牙服务没有响应，请稍后再试";
         notice_until_ = now_ms() + kNoticeMs;
     }
+    if (s.phase != WirelessPhase::Waiting) calling_ = false;
+    if (s.issue != WirelessIssue::WifiOff) switching_until_ = 0;
     wireless_ = s;
+}
+
+void AppUi::wifi_stays_off() {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (std::exchange(switching_until_, 0) == 0) return;
+    notice_ = "没能打开，请在车机的设置里打开 Wi-Fi";
+    notice_until_ = now_ms() + 2 * kNoticeMs;
+}
+
+void AppUi::call_unanswered() {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!std::exchange(calling_, false)) return;
+    notice_ = "没有找到手机，请确认手机蓝牙已打开";
+    notice_until_ = now_ms() + 2 * kNoticeMs;
 }
 
 void AppUi::set_phones(std::vector<PairedPhone> phones, std::string wired_in_use, std::string wireless_in_use) {
@@ -211,9 +234,16 @@ bool AppUi::wants_touch() const {
     return panel_open_ || page_visible_;
 }
 
+bool AppUi::on_note(const HidTouchContact& c) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (note_rect_.w <= 0 || win_w_ <= 0) return false;
+    const PixelSize va = view_area_size(view_area_for_window(win_w_, win_h_));
+    return note_rect_.contains(c.x * static_cast<float>(win_w_) / va.w, c.y * static_cast<float>(win_h_) / va.h);
+}
+
 bool AppUi::has_alert(uint64_t now) const {
     std::lock_guard<std::mutex> lk(mu_);
-    return !alert_.empty() && now < alert_until_;
+    return (!alert_.empty() && now < alert_until_) || shows_note_locked(now);
 }
 
 AppUi::Page AppUi::current_page_locked(uint64_t now) const {
@@ -235,6 +265,7 @@ AppUi::Page AppUi::current_page_locked(uint64_t now) const {
             switch (wireless_.phase) {
                 case WirelessPhase::NoPhone: return Page::WirelessNoPhone;
                 case WirelessPhase::Unavailable:
+                    if (wireless_.issue == WirelessIssue::BluetoothStarting) return Page::WaitingBluetooth;
                     return wireless_.issue == WirelessIssue::FactoryPairing ? Page::FactoryPaired : Page::WirelessUnavailable;
                 case WirelessPhase::Off: return Page::WaitingUsb;
                 default: return Page::WaitingAny;
@@ -267,7 +298,9 @@ std::string AppUi::hint_locked(uint64_t now) const {
 
 const AppUi::HitBox* AppUi::find_hit_locked(float x, float y) const {
     static const HitBox kOutside{{}, Hit::Done, 1, false};
+    static const HitBox kNote{{}, Hit::CloseNote, 0, false};
     if (!panel_open_) {
+        if (note_rect_.w > 0 && note_rect_.contains(x, y)) return &kNote;
         if (page_visible_) for (const auto& h : page_hits_) if (h.rect.contains(x, y)) return &h;
         return nullptr;
     }
@@ -304,7 +337,7 @@ void AppUi::move_locked(float x, float y) {
 }
 
 void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
-    enum class Todo { None, Apply, Forget, Pair } todo = Todo::None;
+    enum class Todo { None, Apply, Forget, Pair, Connect, WifiOn } todo = Todo::None;
     Settings apply_settings;
     PairedPhone forget;
     bool pair_on = false;
@@ -353,12 +386,26 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
                 notice_.clear();
                 break;
             case Hit::Done: close_locked(); break;
+            case Hit::CloseNote: slow_wifi_closed_ = slow_wifi_; break;
             case Hit::Connection:
                 draft_.connection = index == 1 ? ConnectionMode::PreferWired : ConnectionMode::WiredOnly;
                 break;
             case Hit::PairWireless:
                 pair_on = index == 1;
                 todo = Todo::Pair;
+                break;
+            case Hit::SwitchWifiOn:
+                if (now < switching_until_) break;
+                switching_until_ = now + kSwitchingMs;
+                notice_.clear();
+                todo = Todo::WifiOn;
+                break;
+            case Hit::ConnectWireless:
+                if (calling_ && now < calling_until_) break;
+                calling_ = true;
+                calling_until_ = now + kCallingMs;
+                notice_.clear();
+                todo = Todo::Connect;
                 break;
             case Hit::Size: draft_.size_level = index; break;
             case Hit::Fps: draft_.fps = index; break;
@@ -428,6 +475,8 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
         actions_.forget_phone(forget.wired_id, forget.wireless_id);
     }
     if (todo == Todo::Pair && actions_.pair_wireless) actions_.pair_wireless(pair_on);
+    if (todo == Todo::Connect && actions_.connect_wireless) actions_.connect_wireless();
+    if (todo == Todo::WifiOn && actions_.switch_wifi_on) actions_.switch_wifi_on();
     if (todo == Todo::Apply && actions_.apply) {
         const ApplyResult r = actions_.apply(apply_settings);
         std::lock_guard<std::mutex> lk(mu_);
@@ -512,6 +561,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     PanelView panel;
     bool panel_open = false;
     std::string alert;
+    bool note = false;
     RectF pressed_button;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -530,13 +580,20 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
         page.h = win_h;
         page.page = current_page_locked(now);
         if (page.page == Page::WirelessPairing) page.pairing = wireless_;
-        if (page.page == Page::WirelessUnavailable) page.issue = wireless_.issue;
+        page.calling = page.page == Page::WaitingAny && calling_ && now < calling_until_;
+        if (page.page == Page::WirelessUnavailable) {
+            page.issue = wireless_.issue;
+            page.phone = wireless_.phone;
+        }
+        page.switching = page.issue == WirelessIssue::WifiOff && now < switching_until_;
         if (page.page == Page::FactoryPaired) {
             page.on_cable = phase_ == LinkPhase::Blocked;
             page.phone = page.on_cable ? blocked_phone_ : wireless_.phone;
             page.car = car_name_.empty() ? "Tesla Model 3" : car_name_;
         }
         if (now < alert_until_) alert = alert_;
+        note = shows_note_locked(now);
+        if (note) alert = "车机连着 2.4G Wi-Fi，CarPlay 可能卡顿。建议换 5G Wi-Fi，或断开当前的 Wi-Fi";
         page.first_time = std::none_of(phones_.begin(), phones_.end(),
                                        [](const PairedPhone& p) { return !p.wired_id.empty(); });
         if (!panel_open_ && now < notice_until_) page.notice = notice_;
@@ -548,7 +605,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
 
     if (!alert.empty()) {
         if (alert != drawn_alert_ || win_w != drawn_alert_w_ || win_h != drawn_alert_h_) {
-            draw_alert(alert, win_w, win_h);
+            draw_alert(alert, note, win_w, win_h);
             drawn_alert_ = alert;
             drawn_alert_w_ = win_w;
             drawn_alert_h_ = win_h;
@@ -560,6 +617,10 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     } else if (!drawn_alert_.empty()) {
         drawn_alert_.clear();
         alert_canvas_ = Canvas();
+    }
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        note_rect_ = note ? out.alert_rect : RectF{};
     }
 
     if (!has_video) {
@@ -653,7 +714,7 @@ AppUi::Steps AppUi::cable_steps(int active) {
 
 AppUi::Steps AppUi::pairing_steps(const WirelessStatus& s) {
     return {{"打开手机的“设置”，进入“蓝牙”", "点“" + car_name(s) + "”", "核对配对码，一样就点“配对”"},
-            s.phase != WirelessPhase::Pairing ? -1 : s.passkey.empty() ? 1 : 2,
+            s.phase != WirelessPhase::Pairing || s.issue == WirelessIssue::BluetoothStarting ? -1 : s.passkey.empty() ? 1 : 2,
             !s.passkey.empty() ? "" :
             s.phone.empty() ? "列表里已经有这辆车的话，先忽略此设备，再重新点它"
                             : "车机自带蓝牙里还有：" + s.phone + "。要添加的是其中一台的话，先在车机蓝牙里忘记它，再在手机上忽略这辆车"};
@@ -667,13 +728,14 @@ AppUi::Steps AppUi::forget_steps(const std::string& phone, const std::string& ca
 }
 
 // A small card near the top: the phone's picture stays usable around it.
-void AppUi::draw_alert(const std::string& text, int win_w, int win_h) {
+void AppUi::draw_alert(const std::string& text, bool button, int win_w, int win_h) {
     const float s = std::clamp(win_h / 1040.0f, 0.6f, 1.25f), size = 27 * s, line_h = size * 1.5f, pad = 26 * s;
     const float max_w = std::min(win_w * 0.86f, 900 * s) - 2 * pad;
     const auto lines = wrap(font_, text, size, max_w);
     float widest = 0;
     for (const auto& l : lines) widest = std::max(widest, font_.measure(l, size));
-    const int w = static_cast<int>(widest + 2 * pad), h = static_cast<int>(line_h * lines.size() + 1.5f * pad);
+    const float button_h = button ? size * 2.1f : 0, gap = button ? 0.6f * pad : 0;
+    const int w = static_cast<int>(widest + 2 * pad), h = static_cast<int>(line_h * lines.size() + 1.5f * pad + gap + button_h);
     alert_canvas_.resize(w, h);
     Canvas& c = alert_canvas_;
     c.reset_clip();
@@ -684,6 +746,11 @@ void AppUi::draw_alert(const std::string& text, int win_w, int win_h) {
     for (const auto& l : lines) {
         c.text(font_, l, w / 2.0f, y + size * 1.12f, size, kText, false, Canvas::Align::Center);
         y += line_h;
+    }
+    if (button) { // to say that it can be closed; a tap anywhere on the message does it
+        const float bw = size * 6.5f;
+        c.round_rect({(w - bw) / 2, y + gap, bw, button_h}, button_h / 2, kText.alpha(0.14f));
+        c.text(font_, "知道了", w / 2.0f, y + gap + button_h / 2 + size * 0.36f, size, kText, true, Canvas::Align::Center);
     }
 }
 
@@ -730,7 +797,7 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
     const float s = std::clamp(std::min(w / (wide ? 1920.0f : 1180.0f), h / 1040.0f), 0.5f, 1.25f);
     const bool busy = v.page == Page::Connecting || v.page == Page::Applying || v.page == Page::WirelessConnecting;
     const bool cable = (v.page == Page::FactoryPaired && !v.on_cable) || v.page == Page::WaitingUsb || v.page == Page::WirelessNoPhone || v.page == Page::WirelessUnavailable;
-    const bool air = v.page == Page::WaitingAny || v.page == Page::WirelessPairing || v.page == Page::WirelessConnecting;
+    const bool air = v.page == Page::WaitingAny || v.page == Page::WaitingBluetooth || v.page == Page::WirelessPairing || v.page == Page::WirelessConnecting;
     const Color accent = v.page == Page::WaitingTrust || v.page == Page::FactoryPaired ? kAmber : v.page == Page::Failed ? kRed : kAccent;
 
     // Picture and text: stacked in the card, side by side when maximized.
@@ -742,6 +809,9 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
     std::string title = "连接 iPhone", detail, action;
     std::optional<Steps> steps;
     int action_index = 1;
+    Hit action_id = Hit::PairWireless;
+    std::string action2; // next to it, less prominent
+    Hit action2_id = Hit::None;
     switch (v.page) {
         case Page::WaitingUsb:
             if (v.first_time) steps = cable_steps(0);
@@ -764,8 +834,15 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
             detail = "解锁手机看看有没有提示；没有的话，把数据线重新插一次";
             break;
         case Page::WaitingAny:
-            title = "等待 iPhone";
+            title = v.calling ? "正在呼叫手机…" : "等待 iPhone";
             detail = "打开手机蓝牙，会自动无线连接；也可以插数据线";
+            action = "立即连接";
+            action_index = v.calling ? 0 : 1; // greyed out meanwhile
+            action_id = Hit::ConnectWireless;
+            break;
+        case Page::WaitingBluetooth:
+            title = "等待蓝牙服务";
+            detail = "车机刚唤醒时需要几秒，准备好后会自动连接；也可以插数据线";
             break;
         case Page::WirelessNoPhone:
             detail = "插上数据线就能用；添加无线手机后，以后上车会自动连接";
@@ -773,7 +850,12 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
             break;
         case Page::WirelessPairing:
             title = v.pairing.passkey.empty() ? "添加无线手机" : "配对码 " + v.pairing.passkey;
-            steps = pairing_steps(v.pairing);
+            if (v.pairing.issue == WirelessIssue::BluetoothStarting) {
+                title = "等待蓝牙服务";
+                detail = "车机的蓝牙准备好后，就可以添加手机";
+            } else {
+                steps = pairing_steps(v.pairing);
+            }
             action = "取消";
             action_index = 0;
             break;
@@ -783,19 +865,35 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
             break;
         case Page::WirelessUnavailable:
             switch (v.issue) {
-                case WirelessIssue::WifiJoined:
-                    title = "请断开车机的 Wi-Fi";
-                    detail = "车机正连着 Wi-Fi，无线 CarPlay 用不了。断开后会自动继续；也可以插数据线";
-                    break;
                 case WirelessIssue::WifiOff:
-                    title = "请打开车机的 Wi-Fi";
-                    detail = "无线 CarPlay 需要打开 Wi-Fi 开关，但不用连接任何网络。打开后会自动继续；也可以插数据线";
+                    title = v.switching ? "正在打开 Wi-Fi…" : "请打开车机的 Wi-Fi";
+                    detail = "无线 CarPlay 需要打开 Wi-Fi，但不用连接任何网络。打开后会自动继续；也可以插数据线";
+                    action = "打开 Wi-Fi";
+                    action_index = v.switching ? 0 : 1;
+                    action_id = Hit::SwitchWifiOn;
+                    break;
+                case WirelessIssue::PhoneForgot:
+                    title = "需要重新配对";
+                    detail = "“" + font_.fit(display_name(v.phone), detail_size, 360 * s) +
+                             "”上已经没有这辆车的配对。先在 iPhone 的蓝牙里忽略这辆车（如果还在列表里），再点重新配对";
+                    action = "重新配对";
+                    action2 = "再试一次";
+                    action2_id = Hit::ConnectWireless;
+                    break;
+                case WirelessIssue::NotAllowed:
+                    title = "手机没有允许 CarPlay";
+                    detail = "请在 iPhone 的“设置 → 通用 → CarPlay 车载”里允许这辆车；列表里没有的话，重新配对一次";
+                    action = "再试一次";
+                    action_id = Hit::ConnectWireless;
+                    action2 = "重新配对";
+                    action2_id = Hit::PairWireless;
                     break;
                 case WirelessIssue::Hotspot:
                     detail = "车机没能创建无线热点。收起后再打开这里会重试；也可以插数据线";
                     break;
                 case WirelessIssue::Bluetooth:
-                    detail = "车机蓝牙暂时不可用，会自动重试；也可以插数据线";
+                    title = "蓝牙服务没有响应";
+                    detail = "恢复后会自动连接；也可以插数据线";
                     break;
                 default:
                     detail = "无线暂时不可用，会自动重试；请先用数据线连接";
@@ -927,11 +1025,18 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
     std::vector<HitBox> buttons;
     if (!action.empty()) {
         const float bw = font_.measure(action, fs) + bh * 1.1f;
-        const RectF b{wide ? tx : tx - bw / 2, y + 34 * s, bw, bh};
+        const float bw2 = action2.empty() ? 0 : font_.measure(action2, fs) + bh * 1.1f, between = action2.empty() ? 0 : 20 * s;
+        const RectF b{wide ? tx : tx - (bw + between + bw2) / 2, y + 34 * s, bw, bh};
         if (action_index == 1) c.round_rect(b, bh / 2, kAccentFrom, kAccentTo);
         else c.round_rect(b, bh / 2, rgb(0x262935));
         c.text(font_, action, b.cx(), b.cy() + fs * 0.36f, fs, kText, false, Canvas::Align::Center);
-        buttons.push_back({b, Hit::PairWireless, action_index, false});
+        buttons.push_back({b, action_id, action_id == Hit::PairWireless ? action_index : 0, false});
+        if (!action2.empty()) {
+            const RectF b2{b.right() + between, b.y, bw2, bh};
+            c.round_rect(b2, bh / 2, rgb(0x262935));
+            c.text(font_, action2, b2.cx(), b2.cy() + fs * 0.36f, fs, kText, false, Canvas::Align::Center);
+            buttons.push_back({b2, action2_id, action2_id == Hit::PairWireless ? 1 : 0, false});
+        }
     }
     const float icon = fs, pad = bh * 0.42f, gap = fs * 0.5f;
     const float bw = pad * 2 + icon + gap + font_.measure("设置", fs);
@@ -1076,7 +1181,7 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
                                 std::any_of(v.phones.begin(), v.phones.end(), [&](const PairedPhone& p) {
                                     return p.wired_id == v.wired_in_use && p.wireless_id.empty();
                                 });
-        c.text(font_, pairing ? (v.wireless.passkey.empty() ? "正在等待手机…" : "配对码 " + v.wireless.passkey)
+        c.text(font_, pairing ? (v.wireless.issue == WirelessIssue::BluetoothStarting ? "等待蓝牙服务…" : v.wireless.passkey.empty() ? "正在等待手机…" : "配对码 " + v.wireless.passkey)
                               : this_phone ? "让这台手机也能无线连接" : "添加无线手机",
                r.x + 22 * u, r.y + 44 * u, 24 * u, kText);
         if (guide) draw_steps(&c, steps, r.x + 22 * u, r.y + 74 * u, steps_w, 21 * u);

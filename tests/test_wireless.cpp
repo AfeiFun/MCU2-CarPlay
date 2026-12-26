@@ -3,11 +3,13 @@
 #include "common/bytes.h"
 #include "common/log.h"
 #include "tesla/factory_bluetooth.h"
+#include "wireless/bluetooth_service.h"
 #include "wireless/bsa_client.h"
 #include "wireless/hotspot.h"
+#include "wireless/lost_key.h"
 #include "wireless/iap2_wireless.h"
 #include "wireless/mini_dhcp_mdns.h"
-#include "wireless/wifi_p2p_ap.h"
+#include "wireless/wifi_ap.h"
 
 #include <atomic>
 #include <cassert>
@@ -74,11 +76,6 @@ int test_bd_addr_and_bt_store() {
 }
 
 int test_freq_to_channel() {
-    CHECK(freq_mhz_to_channel(5745) == 149);
-    CHECK(freq_mhz_to_channel(5180) == 36);
-    CHECK(freq_mhz_to_channel(2412) == 1);
-    CHECK(freq_mhz_to_channel(2437) == 6);
-    CHECK(freq_mhz_to_channel(2484) == 14);
     ++g_pass;
     return 0;
 }
@@ -408,90 +405,61 @@ int test_wireless_iap2_bootstrap_handshake() {
     return 0;
 }
 
-// A car whose connmand crashes the way the logs of two cars show it: at the first access point it sees,
-// unless one was there when it started. The restarted one removes what it finds.
+// A car whose Wi-Fi chip has one channel for everything, as measured on a car.
 class SimCar : public HotspotBackend {
 public:
-    Wifi wifi_state = Wifi::Idle;
-    bool refuses = false;        // GroupAdd fails
-    bool always_crashes = false; // even a connmand that should be immune
-    bool stays_dead = false;
-    int half_made = 0;           // so many times the group appears, but create() fails as connmand crashes
-    bool spares = false;         // the restarted connmand leaves the group alone
-    bool joins_after_crash = false;
-    int on_channel = 149;
-    int created = 0, removed = 0, forgotten = 0, crashes = 0, stale = 0;
-    std::vector<std::string> events;
+    bool refuses = false;
+    bool powered = true, answers = true;
+    int created = 0, removed = 0, old_removed = 0, asked_for = 0;
 
-    bool create(std::string& why) override {
-        tick();
-        ++created;
-        if (refuses) { why = "refused"; return false; }
-        up_ = true;
-        info_.ifname = "p2p-wlan0-" + std::to_string(created);
-        events.push_back("create");
-        if (!immune_ || always_crashes) {
-            crash_at_ = now_ms() + 5;
-            ++crashes;
-        }
-        if (half_made > 0) {
-            --half_made;
-            ::usleep(6000);
-            why = "address or firewall refused";
-            return false;
-        }
-        return true;
+    void join(int channel) { // 0 = leave: the access point stays where it is
+        wifi_channel_ = channel;
+        if (channel && up_) ap_channel_ = channel;
     }
-    void remove() override { tick(); ++removed; if (up_) events.push_back(dead() ? "remove-while-dead" : "remove"); up_ = false; info_ = {}; }
-    void forget() override { ++forgotten; info_ = {}; }
-    void remove_stale() override { ++stale; }
-    bool alive() override { tick(); return up_; }
-    int channel() override { return up_ ? on_channel : 0; }
-    Wifi wifi() override { return wifi_state; }
-    uint64_t network_service() override { tick(); return pid_; }
-    bool network_service_answers() override { tick(); return pid_ != 0 && !dead(); }
-    std::string driver_messages() override { return "Multi p2p not supported"; }
-    const WifiP2pApInfo& info() const override { return info_; }
     void vanish() { up_ = false; }
 
-private:
-    bool dead() { return crash_at_ != 0 && now_ms() >= crash_at_; }
-    void tick() {
-        if (!dead()) return;
-        if (now_ms() < crash_at_ + 15) return;        // the crash report is being written: still listed
-        if (now_ms() < crash_at_ + 40 || stays_dead) { pid_ = 0; return; }
-        crash_at_ = 0;
-        pid_ = ++last_pid_;
-        immune_ = up_;
-        if (joins_after_crash) wifi_state = Wifi::Joined;
-        if (spares) return;
-        if (up_) events.push_back("connmand-removes");
-        up_ = false;
+    bool create(int channel, std::string& why) override {
+        ++created;
+        asked_for = channel;
+        if (refuses) { why = "refused"; return false; }
+        up_ = true;
+        ap_channel_ = wifi_channel_ ? wifi_channel_ : channel;
+        info_.ifname = "vtapcp0";
+        info_.channel = static_cast<uint8_t>(ap_channel_);
+        return true;
     }
-    bool up_ = false, immune_ = false;
-    uint64_t pid_ = 100, last_pid_ = 100, crash_at_ = 0;
-    WifiP2pApInfo info_;
+    void remove() override { ++removed; up_ = false; info_ = {}; }
+    void remove_old() override { ++old_removed; }
+    bool alive() override { return up_; }
+    int channel() override { return up_ ? ap_channel_ : 0; }
+    Wifi wifi() override {
+        return !answers ? Wifi::Unknown : !powered ? Wifi::Off : wifi_channel_ ? Wifi::Joined : Wifi::Idle;
+    }
+    int wifi_channel() override { return wifi_channel_; }
+    uint64_t network_service() override { return 100; }
+    std::string driver_messages() override { return "AP/GO creation failed"; }
+    const WifiApInfo& info() const override { return info_; }
+
+private:
+    bool up_ = false;
+    int wifi_channel_ = 0, ap_channel_ = 0;
+    WifiApInfo info_;
 };
 
-const Hotspot::Timing kFast{60, 300, 10, 2};
-
-int test_hotspot_survives_connmand() {
+int test_hotspot_is_kept() {
     using R = Hotspot::Result;
     SimCar car;
-    Hotspot h(car, 149, kFast);
-    CHECK(h.ensure(nullptr) == R::Ready);
-    // One crash, and never taken down by us while connmand was gone: that would crash the next one too.
-    CHECK(car.crashes == 1 && car.created == 2 && h.crashes() == 1 && car.removed == 0);
-    CHECK((car.events == std::vector<std::string>{"create", "connmand-removes", "create"}));
-    const std::string ifname = h.info().ifname;
+    Hotspot h(car, 149);
+    CHECK(!h.watch() && h.check() == R::Ready && car.created == 0);
+    CHECK(h.ensure(nullptr) == R::Ready && car.asked_for == 149 && h.channel() == 149 && car.old_removed == 1);
     const int generation = h.generation();
     for (int i = 0; i < 5; ++i) CHECK(h.ensure(nullptr) == R::Ready); // the next calls use the same one
-    CHECK(car.created == 2 && h.info().ifname == ifname && h.generation() == generation && h.watch());
-    // Lost (say the car slept): noticed, and made again, without another crash.
+    CHECK(car.created == 1 && h.generation() == generation && h.watch() && !h.slowed_by_wifi());
+    // Lost (say the car slept): noticed, and made again.
     car.vanish();
     CHECK(!h.watch());
-    CHECK(h.ensure(nullptr) == R::Ready && car.created == 3 && car.crashes == 1 && h.generation() != generation);
-    CHECK(car.stale == 2);
+    CHECK(h.ensure(nullptr) == R::Ready && car.created == 2 && h.generation() != generation && car.old_removed == 1);
+    car.removed = 0;
     h.stop();
     CHECK(car.removed == 1 && !h.is_up());
     h.stop();
@@ -500,86 +468,138 @@ int test_hotspot_survives_connmand() {
     return 0;
 }
 
+int test_hotspot_next_to_wifi() {
+    using R = Hotspot::Result;
+    {
+        // Wi-Fi first: on its channel from the start.
+        SimCar car;
+        car.join(157);
+        Hotspot h(car, 149);
+        CHECK(h.check() == R::Ready && h.ensure(nullptr) == R::Ready && car.asked_for == 157 && h.channel() == 157);
+        CHECK(!h.slowed_by_wifi());
+        car.join(0); // another 5 GHz channel is as good as ours
+        CHECK(h.ensure(nullptr) == R::Ready && car.created == 1 && h.channel() == 157);
+    }
+    {
+        // CarPlay first: it moves along, also between two sessions.
+        SimCar car;
+        Hotspot h(car, 149);
+        CHECK(h.ensure(nullptr) == R::Ready && h.channel() == 149);
+        car.join(6);
+        CHECK(h.watch() && h.channel() == 6 && h.slowed_by_wifi() && !h.stranded() && car.created == 1);
+        car.join(161);
+        CHECK(h.ensure(nullptr) == R::Ready && h.channel() == 161 && !h.slowed_by_wifi() && car.created == 1);
+        // Back to ours after a 2.4 GHz Wi-Fi is gone, but not in the middle of a session.
+        car.join(11);
+        CHECK(h.ensure(nullptr) == R::Ready && h.slowed_by_wifi() && car.created == 1);
+        car.join(0);
+        CHECK(h.watch() && h.channel() == 11 && !h.slowed_by_wifi() && h.stranded() && car.created == 1);
+        CHECK(h.ensure(nullptr) == R::Ready && h.channel() == 149 && car.created == 2 && !h.stranded());
+    }
+    ++g_pass;
+    return 0;
+}
+
 int test_hotspot_gives_up() {
     using R = Hotspot::Result;
     {
         SimCar car;
-        car.always_crashes = true;
-        Hotspot h(car, 149, kFast);
-        CHECK(h.ensure(nullptr) == R::Failed && car.created == 3); // not forever
-    }
-    {
-        SimCar car;
         car.refuses = true;
-        Hotspot h(car, 149, kFast);
-        CHECK(h.ensure(nullptr) == R::Failed && car.created == 1 && !h.is_up());
-    }
-    {
-        SimCar car;
-        car.stays_dead = true;
-        Hotspot h(car, 149, kFast);
-        CHECK(h.ensure(nullptr) == R::Ready && car.created == 1); // nobody removed it: good enough
-        car.vanish();
-        CHECK(h.ensure(nullptr) == R::Failed && car.created == 1); // no connmand, no new one
-    }
-    {
-        SimCar car;
-        Hotspot h(car, 149, kFast);
-        car.wifi_state = HotspotBackend::Wifi::Joined;
-        CHECK(h.check() == R::WifiJoined && h.ensure(nullptr) == R::WifiJoined && car.created == 0);
-        car.wifi_state = HotspotBackend::Wifi::Off;
-        CHECK(h.ensure(nullptr) == R::WifiOff && car.created == 0);
-        car.wifi_state = HotspotBackend::Wifi::Unknown; // connmand did not say: worth a try
-        CHECK(h.ensure(nullptr) == R::Ready);
-        // Moved to the channel of a Wi-Fi the car joined meanwhile: not used, the user is told.
-        car.on_channel = 6;
-        car.wifi_state = HotspotBackend::Wifi::Joined;
-        CHECK(h.ensure(nullptr) == R::WifiJoined && !h.is_up());
-    }
-    {
-        // The group is there, but without address or firewall, and outlives the crash: not usable.
-        SimCar car;
-        car.half_made = 1;
-        car.spares = true;
-        Hotspot h(car, 149, kFast);
-        CHECK(h.ensure(nullptr) == R::Ready && car.created == 2 && car.removed == 1);
-        CHECK((car.events == std::vector<std::string>{"create", "remove", "create"})); // not while connmand was dead
-    }
-    {
-        // The same, and connmand does not come back.
-        SimCar car;
-        car.half_made = 1;
-        car.stays_dead = true;
-        Hotspot h(car, 149, kFast);
+        Hotspot h(car, 149);
         CHECK(h.ensure(nullptr) == R::Failed && car.created == 1 && car.removed == 1 && !h.is_up());
-    }
-    {
-        // The restarted connmand joins a Wi-Fi it knows: no second crash for nothing.
-        SimCar car;
-        car.joins_after_crash = true;
-        Hotspot h(car, 149, kFast);
-        CHECK(h.ensure(nullptr) == R::WifiJoined && car.created == 1 && !h.is_up());
+        car.refuses = false;
+        CHECK(h.ensure(nullptr) == R::Ready);
     }
     {
         SimCar car;
-        Hotspot h(car, 149, kFast);
-        const uint64_t t = now_ms();
-        CHECK(h.ensure([&] { return now_ms() - t > 5; }) == R::Cancelled);
-        CHECK(car.removed == 0); // left alone in the critical moment ...
-        CHECK(h.ensure(nullptr) == R::Ready); // ... and sorted out by the next call
+        car.powered = false;
+        Hotspot h(car, 149);
+        CHECK(h.check() == R::WifiOff && h.ensure(nullptr) == R::WifiOff && car.created == 0);
+        car.answers = false; // connmand did not say: worth a try
+        CHECK(h.ensure([] { return true; }) == R::Cancelled && car.created == 0);
+        CHECK(h.ensure(nullptr) == R::Ready);
+        // Switched off while it was up: the access point went with it.
+        car.answers = true;
+        car.vanish();
+        CHECK(!h.watch() && h.ensure(nullptr) == R::WifiOff && !h.is_up());
     }
     ++g_pass;
     return 0;
 }
 
 int test_hotspot_parsers() {
-    CHECK(parse_iw_channel("Interface p2p-wlan0-0\n\ttype P2P-GO\n\tchannel 149 (5745 MHz), width: 20 MHz\n") == 149);
-    CHECK(parse_iw_channel("Interface wlan0\n\ttype managed\n") == 0);
-    CHECK(parse_wl_channel("No scan in progress.\ncurrent mac channel\t149\ntarget channel\t149\n") == 149);
-    CHECK(parse_wl_channel("") == 0);
-    CHECK(parse_iw_joined_mhz("Not connected.\n") == 0 && parse_iw_joined_mhz("") == 0);
-    CHECK(parse_iw_joined_mhz("Connected to 02:00:00:00:00:01 (on wlan0)\n\tSSID: x\n\tfreq: 2437\n") == 2437);
-    CHECK(parse_iw_joined_mhz("Connected to 02:00:00:00:00:01 (on wlan0)\n") > 0);
+    CHECK(parse_wl_chanspec("149/80 (0xe09b)\n") == 149 && parse_wl_chanspec("149l (0xd897)\n") == 149);
+    CHECK(parse_wl_chanspec("6 (0x1006)\n") == 6);
+    CHECK(parse_wl_chanspec("") == 0 && parse_wl_chanspec("wl: wl driver adapter not found\n") == 0);
+    CHECK(channel_to_freq_mhz(149) == 5745 && channel_to_freq_mhz(6) == 2437 && channel_to_freq_mhz(13) == 2472);
+    CHECK(!parse_iw_joined("Not connected.\n") && !parse_iw_joined(""));
+    CHECK(parse_iw_joined("Connected to 02:00:00:00:00:01 (on wlan0)\n\tSSID: x\n"));
+    ++g_pass;
+    return 0;
+}
+
+int test_lost_key() {
+    // Lines as the car wrote them.
+    const std::string btd = "2026-12-26_09:53:04.42007-0800 [BtLgitAdapter]: INFO cm_pairing_cfm \"0200000a0b0c\" 1 "
+                            "\"LGBT_CM_PAIRING_KEY_MISSING\" \"x\" \n";
+    const std::string bsa = "2026-12-26_09:52:43.39294-0800 BSA_trace 1311@ 01/01 00h:27m:52s:479ms: Reason : 0x06 (Key Missing)\n";
+    const std::string away = "2026-12-26_09:52:43.39294-0800 BSA_trace 9@ x: Reason : 0x04 (Page Timeout)\n";
+    CHECK(btd_says_key_missing(btd, "0200000a0b0c") && !btd_says_key_missing(btd, "0200000a0b0d"));
+    CHECK(!btd_says_key_missing("cm_pairing_cfm \"0200000a0b0c\" 0 \"LGBT_CM_PAIRING_SUCCESS\"\n", "0200000a0b0c"));
+    CHECK(bsa_says_key_missing(bsa) && !bsa_says_key_missing(away) && !bsa_says_key_missing(""));
+
+    char dir[] = "/tmp/carplay_test_log_XXXXXX";
+    CHECK(::mkdtemp(dir) != nullptr);
+    const std::string d = dir;
+    const std::array<uint8_t, 6> phone{0x02, 0x00, 0x00, 0x0a, 0x0b, 0x0c};
+    const LostKeyCheck c = LostKeyCheck::car(d);
+    const uint64_t t = now_ms();
+    c.mark();
+    CHECK(!c.lost(phone, nullptr) && now_ms() - t < 500); // no logs: nothing to wait for
+    CHECK(::mkdir((d + "/btd").c_str(), 0700) == 0 && ::mkdir((d + "/bsa_server").c_str(), 0700) == 0);
+    const auto append = [&](const std::string& f, const std::string& text, const char* mode = "a") {
+        FILE* o = std::fopen((d + f).c_str(), mode);
+        std::fputs(text.c_str(), o);
+        std::fclose(o);
+    };
+    append("/btd/current", btd); // an old one does not count
+    append("/bsa_server/current", bsa);
+    c.mark();
+    append("/bsa_server/current", away);
+    CHECK(!c.lost(phone, nullptr));
+    append("/btd/current", btd);
+    CHECK(c.lost(phone, nullptr));
+    c.mark();
+    append("/btd/current", "short\n" , "w"); // a new file was begun
+    append("/btd/current", btd);
+    CHECK(c.lost(phone, nullptr));
+    ++g_pass;
+    return 0;
+}
+
+int test_bluetooth_service() {
+    using S = BluetoothService::State;
+    uint64_t server = 0;
+    bool stack = false;
+    int looks = 0;
+    BluetoothService bt({[&] { return server; }, [&] { ++looks; return stack; }}, {});
+    uint64_t t = 1000000;
+    CHECK(bt.check(t) == S::Down && looks == 0);
+    CHECK(!bt.waiting(t) && !bt.waiting(t += 20000) && !bt.waiting(t += 24999) && bt.waiting(t += 1)); // 45 s
+    server = 7;
+    CHECK(bt.check(t) == S::Starting && looks == 1 && bt.waiting(t)); // still the same wait
+    CHECK(bt.check(t += 100) == S::Starting && looks == 1);           // a look costs something
+    stack = true;
+    CHECK(bt.check(t) == S::Starting && bt.check(t += 400) == S::Ready && looks == 2);
+    stack = false;
+    CHECK(bt.check(t += 1000) == S::Ready && looks == 2); // once is enough ...
+    bt.usable(t);
+    CHECK(!bt.waiting(t));
+    server = 8; // ... for this one
+    CHECK(bt.check(t) == S::Starting && bt.check(t + 9999) == S::Starting && bt.check(t + 10000) == S::Ready); // alone
+    server = 0;
+    CHECK(bt.check(t += 20000) == S::Down);
+    CHECK(!bt.waiting(t) && !bt.waiting(t += 30001) && !bt.waiting(t += 20000)); // nobody waited in between
     ++g_pass;
     return 0;
 }
@@ -664,10 +684,13 @@ int main() {
     if (test_bd_addr_and_bt_store() != 0) return 1;
     if (test_freq_to_channel() != 0) return 1;
     if (test_factory_bluetooth() != 0) return 1;
+    if (test_bluetooth_service() != 0) return 1;
     if (test_hotspot_parsers() != 0) return 1;
+    if (test_lost_key() != 0) return 1;
     if (test_log_rotation() != 0) return 1;
     set_log_level(LogLevel::Error);
-    if (test_hotspot_survives_connmand() != 0) return 1;
+    if (test_hotspot_is_kept() != 0) return 1;
+    if (test_hotspot_next_to_wifi() != 0) return 1;
     if (test_hotspot_gives_up() != 0) return 1;
     set_log_level(LogLevel::Warn);
     if (test_dhcp_discover_request_no_router() != 0) return 1;

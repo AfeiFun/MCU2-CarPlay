@@ -15,7 +15,7 @@
 namespace carplay::wireless {
 
 struct DhcpConfig {
-    std::string ifname = "p2p-wlan0-0";
+    std::string ifname = "vtapcp0";
     std::array<uint8_t, 4> server_ip = {192, 168, 77, 1};
     std::array<uint8_t, 4> subnet_mask = {255, 255, 255, 0};
     uint8_t pool_start_last_octet = 10; // 192.168.77.10
@@ -32,7 +32,7 @@ struct DhcpReply {
     uint8_t msg_type = 0; // 2=OFFER, 5=ACK, 6=NAK
 };
 
-// Lightweight pure-C++ UDP DHCPv4 responder bound exclusively to p2p-wlan0-*.
+// Lightweight pure-C++ UDP DHCPv4 responder bound exclusively to our access point.
 // Deliberately omits Option 3 (Router) and Option 6 (DNS) so iPhone keeps cellular 4G/5G active.
 class MiniDhcpServer {
 public:
@@ -67,7 +67,7 @@ private:
 };
 
 struct MdnsConfig {
-    std::string ifname = "p2p-wlan0-0";
+    std::string ifname = "vtapcp0";
     std::string instance_name = "TeslaCarPlay";
     std::string host_name = "TeslaCarPlay"; // advertised as <host_name>.local
     std::array<uint8_t, 4> ipv4 = {192, 168, 77, 1};

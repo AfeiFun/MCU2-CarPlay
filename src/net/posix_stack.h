@@ -3,7 +3,7 @@
 // Real BSD-socket implementation of INetStack for WIRELESS CarPlay.
 //
 // Unlike LwipStack (userspace lwIP over USB NCM, IPv6 link-local), this binds
-// real kernel sockets on a Wi-Fi interface (the 5GHz P2P-GO AP, IPv4). One io
+// real kernel sockets on a Wi-Fi interface (the access point for the phone, IPv4). One io
 // thread runs a poll(2) loop and executes every socket callback and every
 // post()ed task, so AirPlayServer and its streams stay lock-free exactly as on
 // lwIP. IPv4 peers are surfaced as IPv4-mapped IPv6 (::ffff:a.b.c.d) in

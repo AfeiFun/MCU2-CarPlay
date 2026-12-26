@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.18)
-project(tesla_carplay VERSION 0.9.1 LANGUAGES C CXX)
+project(tesla_carplay VERSION 0.9.2 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -194,8 +194,10 @@ target_compile_options(carplay-shell PRIVATE -O2 -Wall -Wextra -Wno-unused-param
 
 # --- Wireless CarPlay library (BSA RFCOMM + wpa_supplicant P2P-GO + DHCP/mDNS + Wireless iAP2) ---
 add_library(carplay_wireless STATIC
+    src/wireless/bluetooth_service.cpp
+    src/wireless/lost_key.cpp
     src/wireless/bsa_client.cpp
-    src/wireless/wifi_p2p_ap.cpp
+    src/wireless/wifi_ap.cpp
     src/wireless/hotspot.cpp
     src/wireless/mini_dhcp_mdns.cpp
     src/wireless/iap2_wireless.cpp
@@ -238,6 +240,13 @@ add_executable(test_links
 )
 target_link_libraries(test_links PRIVATE carplay_wireless)
 target_compile_options(test_links PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+# Plays the car's libbsa.so there
+add_library(fake_bsa SHARED tests/fake_bsa.cpp)
+set_target_properties(fake_bsa PROPERTIES OUTPUT_NAME bsa LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/fake)
+target_include_directories(fake_bsa PRIVATE src)
+target_link_libraries(fake_bsa PRIVATE Threads::Threads)
+target_compile_definitions(test_links PRIVATE FAKE_BSA="$<TARGET_FILE:fake_bsa>")
+add_dependencies(test_links fake_bsa)
 
 enable_testing()
 foreach(t protocol ui media wireless links)

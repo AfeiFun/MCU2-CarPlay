@@ -15,7 +15,7 @@
 
 各版本的变化见[更新日志](CHANGELOG.md)。
 
-当前是**非正式版本（0.9.1）**。主程序的有线和无线连接在我自己的车上用过，但这个整理后的版本和安装包还没有做过完整的实车验证。
+当前是**非正式版本（0.9.2）**。有线和无线连接在我自己的车上用过，无线与车机 Wi-Fi 共存、重新配对也用 iPhone 实测过；但这个安装包还没有做过完整的实车验证。
 
 这个项目是我为自己的车做的，分享出来供有需要的人参考：
 
@@ -51,13 +51,13 @@
 
 ## 安装
 
-下面的命令在 Windows（PowerShell）、macOS 和 Linux 上都一样。把 `<车机地址>` 换成你的，`0.9.1` 换成实际下载的版本。
+下面的命令在 Windows（PowerShell）、macOS 和 Linux 上都一样。把 `<车机地址>` 换成你的，`0.9.2` 换成实际下载的版本。
 
 ### 1. 准备三个文件
 
 放在电脑的同一个文件夹里：
 
-- `MCU2-CarPlay-0.9.1.tar.gz`：从 [Releases](https://github.com/DooperJ/MCU2-CarPlay/releases) 页面下载，不用解压
+- `MCU2-CarPlay-0.9.2.tar.gz`：从 [Releases](https://github.com/DooperJ/MCU2-CarPlay/releases) 页面下载，不用解压
 - `certificate.p7b`：你的 MFi 配件证书，见 [MFi 证书](#mfi-证书)
 - `identity.pk8`：对应的私钥
 
@@ -67,7 +67,7 @@
 
 ```sh
 ssh root@<车机地址> "mkdir -p /tmp/carplay && chmod 700 /tmp/carplay"
-scp MCU2-CarPlay-0.9.1.tar.gz certificate.p7b identity.pk8 root@<车机地址>:/tmp/carplay/
+scp MCU2-CarPlay-0.9.2.tar.gz certificate.p7b identity.pk8 root@<车机地址>:/tmp/carplay/
 ```
 
 如果 `scp` 报 `subsystem request failed`，改用 `scp -O` 再试。
@@ -78,7 +78,7 @@ scp MCU2-CarPlay-0.9.1.tar.gz certificate.p7b identity.pk8 root@<车机地址>:/
 
 ```sh
 cd /tmp/carplay
-tar -xzf MCU2-CarPlay-0.9.1.tar.gz
+tar -xzf MCU2-CarPlay-0.9.2.tar.gz
 sh MCU2-CarPlay/install.sh
 sh /home/thirdparty/carplay/scripts/start-carplay.sh
 ```
@@ -124,13 +124,13 @@ iPhone 只连接能出示有效 MFi 配件证书、并能用对应私钥签名�
 2. 按界面提示点“添加”，再点“开始”。
 3. 在 iPhone 的蓝牙设置里点车名，核对配对码。
 
-以后没插线时会自动无线连接，插线时优先用有线。
+以后没插线时会自动无线连接，插线时优先用有线。车机刚唤醒时会先显示几秒“等待蓝牙服务”，准备好后自动连接；不想等的话，点“等待 iPhone”页面上的“立即连接”。
 
 使用条件：
 
-- **车机的 Wi-Fi 开关要打开，但不要连接任何 Wi-Fi 或手机热点。** 车机连着 Wi-Fi 时，CarPlay 的 5GHz 热点会被挪到那个网络的信道，画面会卡顿或连不上。程序会提示你断开，断开后自动继续；上网用车机自己的 4G。
+- **车机的 Wi-Fi 开关要打开**，但不用连接任何网络。关着时，提示页面上有“打开 Wi-Fi”按钮。
+- **可以同时连着车机 Wi-Fi。** 车机的 Wi-Fi 芯片只有一个信道，CarPlay 的热点会自动跟随：连 5G Wi-Fi 时流畅；连 2.4G Wi-Fi 时也能用，但滑动可能掉帧，程序会提醒你。使用中在 5G 和 2.4G 之间切换，CarPlay 会中断约 10 到 20 秒再自动恢复。
 - **手机不能同时和车机自带的蓝牙配对。** 两边用的是同一个蓝牙地址，会互相覆盖密钥。程序发现后会停在提示页：先在车机蓝牙里忘记这台手机，再在手机上忽略这辆车，然后重新添加。
-- **车机可能短暂断网。** 创建热点会触发原厂网络服务 `connmand` 的一个缺陷，使它崩溃并自动重启，Wi-Fi 和 4G 一起中断几秒。程序会等它恢复，再把热点保留下来重复使用，通常每次车机重启后最多发生一两次，但无法根除。
 
 **首次使用蓝牙前，程序会自动给车机的蓝牙沙箱打补丁**，你不需要手动运行脚本，但要知道：
 
@@ -141,9 +141,9 @@ iPhone 只连接能出示有效 MFi 配件证书、并能用对应私钥签名�
 
 补丁的具体内容和原理见 [deploy/bsa-kafel-overlay/README.md](deploy/bsa-kafel-overlay/README.md)。
 
-手机第一次接通后会开一个 5GHz 热点，并在该热点网卡上添加几条防火墙放行规则。热点会一直保留，切回“仅有线”或停止程序时清理。
+手机第一次接通后会开一个热点（没连 Wi-Fi 时用 5GHz 的 149 信道），并在该热点网卡上添加几条防火墙放行规则。热点会保留下来重复使用，切回“仅有线”、停止程序、删除手机或手机忘记了这辆车时关闭。每次新建都用新的名称和密码。
 
-已在车上验证无线的画面、触控和音乐；通话、Siri、有线与无线来回切换、手机离开车辆后的断开处理，还没有充分验证。
+已在车上验证无线的画面、触控、音乐，以及与车机 Wi-Fi 共存和重新配对；通话、Siri、车机休眠唤醒、有线与无线来回切换、手机离开车辆后的断开处理，还没有充分验证。
 
 ## 停止与恢复原厂
 
@@ -174,6 +174,15 @@ sh bsa-dg-overlay.sh revert         # 撤销蓝牙补丁（用过无线才需要
 
 **提示“请先移除车机蓝牙配对”**
 插线的手机如果也和车机自带蓝牙配对着，电话可能走车机蓝牙，CarPlay 里就没有声音，所以程序会先拦住。按提示在车机和手机两边都忘记对方，画面会自动进入 CarPlay。
+
+**提示“需要重新配对”**
+手机上已经没有这辆车的蓝牙配对。先在 iPhone 的蓝牙设置里忽略这辆车（如果还在列表里），再点“重新配对”。
+
+**提示“手机没有允许 CarPlay”**
+在 iPhone 的“设置 → 通用 → CarPlay 车载”里允许这辆车。列表里没有的话，重新配对一次，手机询问是否使用 CarPlay 时点允许。
+
+**车机一直搜不到 Wi-Fi**
+0.9.1 和更早版本的无线功能会造成这个问题。升级到新版后，重启一次车机。
 
 **图标打开后画面异常、没有声音或无线连不上**
 日志在内存里，**重启车机前**先打包，默认取最近 6 小时：
@@ -222,7 +231,7 @@ ctest --test-dir build --output-on-failure   # 不需要证书和车机
 - `./deploy/package.sh` 生成与 Releases 相同结构的安装包，放在 `dist/`，再按上文安装。
 - `./deploy/install-to-car.sh root@<车机地址>` 直接传到车上，只传有变化的文件，支持断点续传，适合反复调试。需要 SSH 密钥登录，并把证书放在 `identity/offline-mfi/`（已被 `.gitignore` 忽略）。网络很慢时可以限速，例如 `BWLIMIT=40`（KB/s）。
 
-发布新版本：修改 `CMakeLists.txt` 里的版本号，在 [CHANGELOG.md](CHANGELOG.md) 里加上同名的一节，提交后推送标签（例如 `v0.9.1`），GitHub Actions 会自动编译、测试并发布安装包，更新日志会放进发布说明。
+发布新版本：修改 `CMakeLists.txt` 里的版本号，在 [CHANGELOG.md](CHANGELOG.md) 里加上同名的一节，提交后推送标签（例如 `v0.9.2`），GitHub Actions 会自动编译、测试并发布安装包，更新日志会放进发布说明。
 
 ## 目录
 
@@ -247,5 +256,5 @@ A native CarPlay receiver that runs directly on the Tesla Model 3 Intel MCU2 hea
 - **Install:** copy the package from Releases together with `certificate.p7b` and `identity.pk8` into `/tmp/carplay/` on the car, unpack it there, then run `sh MCU2-CarPlay/install.sh` and `sh /home/thirdparty/carplay/scripts/start-carplay.sh`. Run the latter again after every reboot of the head unit.
 - **Building from source** is optional and needs Ubuntu 24.04, because the program links against the libraries on the car.
 - **Wireless** relaxes the seccomp sandbox of the car's Bluetooth service at runtime. The patch is applied automatically when wireless is enabled, has no automatic rollback, and is undone by `bsa-dg-overlay.sh revert` or a reboot.
-- **Status:** unofficial 0.9.1 pre-release; this package has not been fully verified in a car. No new features are planned unless I need them myself. Reports of clear bugs are welcome, and so are forks.
+- **Status:** unofficial 0.9.2 pre-release; this package has not been fully verified in a car. No new features are planned unless I need them myself. Reports of clear bugs are welcome, and so are forks.
 - Personal experiment, not affiliated with Apple or Tesla. Use at your own risk, and only while parked.

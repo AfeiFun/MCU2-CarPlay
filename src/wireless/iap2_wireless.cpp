@@ -27,6 +27,7 @@ constexpr uint16_t kMsgStartPowerUpdates = 0xae00;
 constexpr uint16_t kMsgStartCommUpdates = 0x4157;
 constexpr uint16_t kMsgStartCallState = 0x4154;
 
+constexpr uint64_t kRefusedMs = 3000; // it may think again
 constexpr uint16_t kMsgWirelessCarPlayUpdate = 0x4e0d;
 constexpr uint16_t kMsgDeviceTransportIdNotif = 0x4e0e;
 constexpr uint16_t kMsgReqAccessoryWifiConfig = 0x5702;
@@ -254,9 +255,17 @@ void Iap2WirelessBootstrap::handle_csm_frame(const Iap2Frame& frame) {
             if (on_wifi_config_sent_) on_wifi_config_sent_();
             break;
 
-        case kMsgWirelessCarPlayUpdate:
-            LOGI(kTag, "rx 0x4E0D WirelessCarPlayUpdate (%zu bytes)", frame.payload.size());
+        case kMsgWirelessCarPlayUpdate: {
+            // Parameter 0: 1 = the phone offers wireless CarPlay to this car, 0 = it does not.
+            const auto params = iap2_parse_params(frame.payload);
+            const Iap2Param* st = iap2_find_param(params, 0);
+            const int status = st && st->payload.size() == 1 ? st->payload[0] : -1;
+            LOGI(kTag, "rx 0x4E0D WirelessCarPlayUpdate: status=%d (%s)", status,
+                 status == 1 ? "available" : status == 0 ? "NOT available on the phone" : "unknown");
+            if (status == 1) refused_since_ = 0;
+            else if (status == 0 && refused_since_ == 0) refused_since_ = now_ms();
             break;
+        }
 
         case kMsgCarPlayAvailability:
             LOGI(kTag, "rx 0x4300 CarPlayAvailability -> tx wireless 0x4301 (ip=%s:%u)",
@@ -299,6 +308,10 @@ bool Iap2WirelessBootstrap::run(const std::function<bool()>& cancelled,
             LOGW(kTag, "Wireless iAP2 bootstrap timed out after %d ms (id=%d auth=%d wifi=%d start=%d)",
                  timeout_ms, identified_ ? 1 : 0, authenticated_ ? 1 : 0,
                  wifi_config_sent_ ? 1 : 0, carplay_start_sent_ ? 1 : 0);
+            break;
+        }
+        if (not_allowed() && t >= refused_since_ + kRefusedMs) {
+            LOGW(kTag, "the phone does not offer CarPlay to this car: no use waiting");
             break;
         }
         if (carplay_start_sent_ && linger_after_handoff_ms >= 0 &&

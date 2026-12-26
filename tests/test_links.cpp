@@ -14,6 +14,9 @@
 #include "tesla/factory_bluetooth.h"
 #include "wireless/iap2_wireless.h"
 
+#include "fake_bsa.h"
+
+#include <dlfcn.h>
 #include <arpa/inet.h>
 #include <cstdio>
 #include <cstdlib>
@@ -90,8 +93,9 @@ void test_arbiter() {
     a.set_wireless_enabled(false);
     CHECK(a.wireless(61000) == P::Off);
 
-    CHECK(wireless_retry_ms(1) == 3000 && wireless_retry_ms(2) == 6000 && wireless_retry_ms(5) == 48000);
-    CHECK(wireless_retry_ms(6) == 60000 && wireless_retry_ms(100000) == 60000 && wireless_retry_ms(0) == 3000);
+    CHECK(wireless_retry_ms(0, 0) == 3000 && wireless_retry_ms(1, 0) == 3000 && wireless_retry_ms(2, 0) == 6000);
+    CHECK(wireless_retry_ms(3, 0) == 12000 && wireless_retry_ms(4, 0) == 15000 && wireless_retry_ms(100000, 599999) == 15000);
+    CHECK(wireless_retry_ms(5, 600000) == 48000 && wireless_retry_ms(6, 600000) == 60000 && wireless_retry_ms(100000, 1u << 31) == 60000);
     std::printf("[PASS] test_arbiter\n");
 }
 
@@ -519,6 +523,8 @@ void test_wireless_link_states() {
     WirelessPhase phase = WirelessPhase::Off;
     WirelessLink::Params params;
     params.state_dir = dir;
+    params.bluetooth = {[] { return 1; }, [] { return true; }}; // it is there, but there is no library to use it
+    params.bluetooth_timing.error_ms = 300;
     params.bt_overlay_script = std::string(dir) + "/overlay.sh";
     { FILE* f = std::fopen(params.bt_overlay_script.c_str(), "w"); std::fprintf(f, "echo $1 >> %s/calls; exit 1\n", dir); std::fclose(f); }
     WirelessLink::Hooks hooks;
@@ -624,6 +630,245 @@ void test_wireless_link_states() {
     std::printf("[PASS] test_wireless_link_states\n");
 }
 
+// The car's Bluetooth service comes and goes: the car sleeps, wakes up, or resets it.
+void test_wireless_link_bluetooth() {
+    void* lib = ::dlopen(FAKE_BSA, RTLD_NOW); // BsaClient finds it by its name from now on
+    CHECK(lib != nullptr);
+    FakeBsa& car = *reinterpret_cast<FakeBsa* (*)()>(::dlsym(lib, "fake_bsa"))();
+
+    char dir[] = "/tmp/carplay_test_bt_XXXXXX";
+    CHECK(::mkdtemp(dir) != nullptr);
+    const std::string d = dir;
+    wireless::WirelessBtStore bt;
+    for (uint8_t i : {6, 7}) {
+        wireless::PairedBtDevice dev;
+        dev.addr = {1, 2, 3, 4, 5, i};
+        dev.name = "iPhone";
+        dev.has_link_key = true;
+        bt.upsert(dev);
+    }
+    CHECK(bt.save(d + "/wireless_bt.properties"));
+    { FILE* f = std::fopen((d + "/overlay.sh").c_str(), "w"); std::fprintf(f, "echo x >> %s/calls; [ -f %s/good ]\n", dir, dir); std::fclose(f); }
+    const auto overlays = [&] {
+        FILE* f = std::fopen((d + "/calls").c_str(), "r");
+        int lines = 0;
+        if (f) { for (int c; (c = std::fgetc(f)) != EOF;) lines += c == '\n'; std::fclose(f); }
+        return lines;
+    };
+
+    MfiAuth mfi;
+    AirPlayPairingStore store;
+    LinkArbiter arbiter;
+    arbiter.set_wireless_enabled(true);
+    std::atomic<bool> stack{false};
+    std::atomic<int> no_answer{0};
+    std::mutex mu;
+    WirelessStatus last;
+    std::vector<WirelessIssue> issues;
+    WirelessLink::Params params;
+    params.state_dir = dir;
+    params.bt_overlay_script = d + "/overlay.sh";
+    params.overlay_retry_ms = 100;
+    params.bluetooth = {[&] { return car.server.load(); }, [&] { return stack.load(); }};
+    params.bluetooth_timing = {700, 100000, 10, 30000};
+    params.upset_pauses_ms = {}; // see test_wireless_link_lost_key
+    WirelessLink::Hooks hooks;
+    hooks.permit = [&] { return arbiter.wireless(now_ms()); };
+    hooks.on_no_answer = [&] { ++no_answer; };
+    hooks.on_status = [&](const WirelessStatus& s) { std::lock_guard<std::mutex> lk(mu); last = s; issues.push_back(s.issue); };
+    const auto shows = [&](WirelessPhase p, WirelessIssue i, int ms = 3000) {
+        return eventually([&] { std::lock_guard<std::mutex> lk(mu); return last.phase == p && last.issue == i; }, ms);
+    };
+    using P = WirelessPhase;
+    using I = WirelessIssue;
+
+    WirelessLink link(mfi, store, {}, params, hooks);
+    link.start();
+    // Not there; then there, but not set up yet; then ready. Nobody disturbs it before that.
+    CHECK(shows(P::Unavailable, I::BluetoothStarting));
+    car.server = 1;
+    ::usleep(300000);
+    CHECK(shows(P::Unavailable, I::BluetoothStarting, 0) && car.opens == 0 && car.refused == 0 && overlays() == 0);
+    stack = true;
+    CHECK(shows(P::Waiting, I::None) && eventually([&] { return car.calls >= 1; }));
+    CHECK(car.opens == 1);
+
+    // The overlay failed: tried again, but not for ever.
+    for (int i = 0; i < 40 && overlays() < 3; ++i) { link.connect_now(); ::usleep(100000); }
+    CHECK(overlays() == 3);
+    for (int i = 0; i < 4; ++i) { link.connect_now(); ::usleep(150000); }
+    CHECK(overlays() == 3);
+
+    // The user asks: every phone is called, and then there is one answer.
+    ::usleep(300000);
+    no_answer = 0;
+    int calls = car.calls;
+    link.connect_now();
+    CHECK(eventually([&] { return no_answer == 1; }) && car.calls == calls + 2);
+    ::usleep(300000);
+    CHECK(no_answer == 1 && car.calls == calls + 2); // and a pause again
+
+    // The car sleeps, during that pause. Seen at once, not at the next call; and no call goes nowhere.
+    const int closes = car.closes, opens = car.opens;
+    car.server = 0;
+    stack = false;
+    CHECK(shows(P::Unavailable, I::BluetoothStarting, 600) && car.closes == closes + 1);
+    // It takes long: said, but still watched. Then it is used right away, whatever the pause was before.
+    CHECK(shows(P::Unavailable, I::Bluetooth));
+    calls = car.calls;
+    car.server = 2;
+    stack = true;
+    const uint64_t back = now_ms();
+    CHECK(eventually([&] { return car.calls > calls; }) && now_ms() - back < 1000);
+    CHECK(shows(P::Waiting, I::None) && car.opens == opens + 1);
+
+    // Started again so fast that nobody saw it gone: the old connection is not used any more.
+    ::usleep(300000);
+    calls = car.calls;
+    car.server = 3;
+    CHECK(eventually([&] { return car.calls > calls; }, 1000) && car.opens == opens + 2 && car.dead_calls == 0);
+
+    // It goes away in the middle of a call.
+    ::usleep(300000);
+    car.ring_ms = 5000;
+    calls = car.calls;
+    link.connect_now();
+    CHECK(eventually([&] { return car.calls > calls; }));
+    const uint64_t gone = now_ms();
+    car.server = 0;
+    CHECK(shows(P::Unavailable, I::BluetoothStarting, 1000) && now_ms() - gone < 1000);
+    car.ring_ms = 20;
+
+    // It is there, but accepts nobody, or does not answer yet.
+    car.refuses = true;
+    car.server = 4;
+    CHECK(eventually([&] { return car.refused > 0; }) && shows(P::Unavailable, I::Bluetooth));
+    CHECK(car.refused <= 3); // not hammered
+    car.refuses = false;
+    car.server = 5;
+    car.answers = false;
+    const int before = car.opens;
+    CHECK(eventually([&] { return car.opens > before; }));
+    calls = car.calls;
+    ::usleep(200000);
+    CHECK(car.calls == calls);
+    car.answers = true;
+    CHECK(eventually([&] { return car.calls > calls; }));
+
+    // Pairing waits as well, and starts over when the service goes away in the middle.
+    car.server = 0;
+    CHECK(shows(P::Unavailable, I::BluetoothStarting));
+    link.set_pairing(true);
+    CHECK(shows(P::Pairing, I::BluetoothStarting));
+    link.set_pairing(false); // the user can give up
+    CHECK(shows(P::Unavailable, I::BluetoothStarting) || shows(P::Unavailable, I::Bluetooth));
+    car.server = 6;
+    CHECK(shows(P::Waiting, I::None));
+    link.set_pairing(true);
+    CHECK(shows(P::Pairing, I::None) && eventually([&] { return car.listens == 1; }));
+    { std::lock_guard<std::mutex> lk(mu); CHECK(last.car_name == "Tesla Model 3"); }
+    car.server = 0;
+    CHECK(shows(P::Pairing, I::BluetoothStarting));
+    car.server = 7;
+    CHECK(shows(P::Pairing, I::None) && eventually([&] { return car.listens == 2; }));
+    car.server = 0;
+    CHECK(shows(P::Unavailable, I::Bluetooth)); // too long: pairing ends
+    car.server = 8;
+    CHECK(shows(P::Waiting, I::None) && car.listens == 2);
+
+    const uint64_t t = now_ms();
+    link.stop();
+    CHECK(now_ms() - t < 500 && car.dead_calls == 0);
+    CHECK(std::system(("rm -rf " + d).c_str()) == 0);
+    std::printf("[PASS] test_wireless_link_bluetooth\n");
+}
+
+// A phone that has forgotten the car is called once and then left alone; and a Bluetooth service that
+// does not survive our calls gets longer and longer pauses.
+void test_wireless_link_lost_key() {
+    FakeBsa& car = *reinterpret_cast<FakeBsa* (*)()>(::dlsym(::dlopen(FAKE_BSA, RTLD_NOW), "fake_bsa"))();
+    char dir[] = "/tmp/carplay_test_key_XXXXXX";
+    CHECK(::mkdtemp(dir) != nullptr);
+    const std::string path = std::string(dir) + "/wireless_bt.properties";
+    wireless::WirelessBtStore bt;
+    wireless::PairedBtDevice dev;
+    dev.addr = {1, 2, 3, 4, 5, 6};
+    dev.name = "iPhone";
+    dev.has_link_key = true;
+    bt.upsert(dev);
+    CHECK(bt.save(path));
+
+    MfiAuth mfi;
+    AirPlayPairingStore store;
+    LinkArbiter arbiter;
+    arbiter.set_wireless_enabled(true);
+    car.server = 50;
+    car.ring_ms = 20;
+    std::atomic<bool> forgot{true};
+    std::atomic<int> marks{0};
+    std::mutex mu;
+    WirelessStatus last;
+    WirelessLink::Params params;
+    params.state_dir = dir;
+    params.bluetooth = {[&] { return car.server.load(); }, [] { return true; }};
+    params.lost_key = {[&] { ++marks; }, [&](const wireless::BdAddr&, const std::function<bool()>&) { return forgot.load(); }};
+    params.upset_pauses_ms = {0, 1200, 3000};
+    WirelessLink::Hooks hooks;
+    hooks.permit = [&] { return arbiter.wireless(now_ms()); };
+    hooks.on_status = [&](const WirelessStatus& s) { std::lock_guard<std::mutex> lk(mu); last = s; };
+    const auto shows = [&](WirelessIssue i) {
+        return eventually([&] { std::lock_guard<std::mutex> lk(mu); return last.issue == i; });
+    };
+    const auto stored = [&] { wireless::WirelessBtStore s; s.load(path); return s.find(dev.addr)->forgotten; };
+    int calls = car.calls;
+    {
+        WirelessLink link(mfi, store, {}, params, hooks);
+        link.start();
+        CHECK(shows(WirelessIssue::PhoneForgot) && stored() && car.calls == calls + 1 && marks == 1);
+        CHECK(last.phone == "iPhone" && last.phase == WirelessPhase::Unavailable);
+        // Whatever happens to Bluetooth or on screen: not called again.
+        car.server = 51;
+        link.call_now();
+        ::usleep(700000);
+        CHECK(car.calls == calls + 1);
+        // The user insists: once.
+        link.connect_now();
+        CHECK(eventually([&] { return car.calls == calls + 2; }) && shows(WirelessIssue::PhoneForgot));
+        ::usleep(500000);
+        CHECK(car.calls == calls + 2 && stored());
+    }
+    {
+        // Remembered over a restart. This time it was only away.
+        WirelessLink link(mfi, store, {}, params, hooks);
+        link.start();
+        CHECK(shows(WirelessIssue::PhoneForgot));
+        ::usleep(300000);
+        CHECK(car.calls == calls + 2);
+        forgot = false;
+        link.connect_now();
+        CHECK(eventually([&] { return car.calls == calls + 3; }) && shows(WirelessIssue::None) && !stored());
+
+        // Every call costs the car its Bluetooth, for a reason we do not know.
+        const auto restart = [&] { // returns how long it took until the next call
+            const int before = car.calls;
+            car.server = car.server + 1;
+            const uint64_t t = now_ms();
+            CHECK(eventually([&] { return car.calls > before; }, 8000));
+            return now_ms() - t;
+        };
+        ::usleep(100000);
+        CHECK(restart() < 1100);
+        ::usleep(100000);
+        const uint64_t second = restart();
+        CHECK(second >= 1190 && second < 2900);
+        ::usleep(100000);
+        link.call_now(); // looking at the page does not shorten it
+        CHECK(restart() >= 2990);
+    }
+    car.server = 0;
+    std::printf("[PASS] test_wireless_link_lost_key\n");
+}
+
 } // namespace
 
 int main() {
@@ -633,6 +878,8 @@ int main() {
     test_posix_stack();
     test_wireless_session();
     test_wireless_link_states();
+    test_wireless_link_bluetooth();
+    test_wireless_link_lost_key();
     std::printf("ALL LINK UNIT TESTS PASSED!\n");
     return 0;
 }

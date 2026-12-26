@@ -272,6 +272,19 @@ void test_touch_router() {
     r.route({at(4, 4, true)});
     r.route({});
     CHECK(phone.size() == 4 && phone[3].empty());
+    // A message on top of the picture: only gestures that begin on it, and those as a whole.
+    phone.clear();
+    ui.clear();
+    TouchRouter n([] { return false; }, [&](const Contacts& c) { phone.push_back(c); },
+                  [&](const Contacts& c) { ui.push_back(c); }, [](const HidTouchContact& c) { return c.y < 100; });
+    n.route({at(5, 50, true)});
+    n.route({at(5, 150, true)});
+    n.route({at(5, 150, false)});
+    CHECK(phone.empty() && ui.size() == 3);
+    n.route({at(5, 150, true)});
+    n.route({at(5, 50, true)});
+    n.route({at(5, 50, false)});
+    CHECK(phone.size() == 3 && ui.size() == 3);
     std::printf("[PASS] test_touch_router\n");
 }
 
@@ -329,6 +342,8 @@ struct Harness {
     std::vector<Settings> applied;
     std::vector<std::string> forgotten; // "wired id|wireless id"
     std::vector<bool> pairing;
+    int connects = 0;
+    std::function<void()> wifi_on;
     std::function<void()> during_apply;
     AppUi ui;
 
@@ -340,7 +355,9 @@ struct Harness {
                        return result;
                    },
                   [this](const std::string& wired, const std::string& air) { forgotten.push_back(wired + "|" + air); },
-                  [this](bool on) { pairing.push_back(on); }}) {}
+                  [this](bool on) { pairing.push_back(on); },
+                  [this] { ++connects; },
+                  [this] { if (wifi_on) wifi_on(); }}) {}
 
     AppUi::Frame settle() { // long enough for the slide and the resize delay
         for (int i = 0; i < 20; ++i) { t += 30; ui.prepare(w, h, video, t); }
@@ -695,6 +712,79 @@ void test_alert() {
     std::printf("[PASS] test_alert\n");
 }
 
+// On top of CarPlay until it is closed or over.
+void test_slow_wifi_note() {
+    Harness x(1180, 1040);
+    x.video = true;
+    x.ui.set_session(true, "小明的 iPhone", 60);
+    x.t = now_ms();
+    x.settle();
+    x.ui.set_slow_wifi(1);
+    AppUi::Frame f = x.ui.prepare(x.w, x.h, true, x.t += 60000);
+    CHECK(f.alert && x.ui.has_alert(x.t) && !x.ui.wants_touch());
+    save_shot("note-slow-wifi", f, x.w, x.h);
+    const RectF r = f.alert_rect;
+    CHECK(x.ui.on_note(x.contact(r.cx(), r.cy(), true)) && !x.ui.on_note(x.contact(r.cx(), r.bottom() + 40, true)));
+    // Sliding off it does not close it, a tap does.
+    x.ui.on_touch({x.contact(r.cx(), r.cy(), true)});
+    x.ui.on_touch({x.contact(r.cx(), r.bottom() + 200, true)});
+    x.ui.on_touch({x.contact(r.cx(), r.bottom() + 200, false)});
+    CHECK(x.ui.prepare(x.w, x.h, true, x.t += 100).alert);
+    x.tap(r.cx(), r.cy());
+    CHECK(!x.ui.prepare(x.w, x.h, true, x.t += 100).alert && !x.ui.has_alert(x.t));
+    CHECK(!x.ui.on_note(x.contact(r.cx(), r.cy(), true)));
+    // The session came back: closed is closed. The next time it is shown again, and goes away by itself.
+    x.ui.set_slow_wifi(0);
+    x.ui.set_slow_wifi(1);
+    CHECK(!x.ui.prepare(x.w, x.h, true, x.t += 100).alert);
+    x.ui.set_slow_wifi(2);
+    CHECK(x.ui.prepare(x.w, x.h, true, x.t += 100).alert);
+    x.ui.set_slow_wifi(0);
+    CHECK(!x.ui.prepare(x.w, x.h, true, x.t += 100).alert);
+    std::printf("[PASS] test_slow_wifi_note\n");
+}
+
+// The page about the car's Wi-Fi being off can switch it on.
+void test_switch_wifi_on() {
+    Harness x(1180, 1040);
+    int asked = 0;
+    x.wifi_on = [&] { ++asked; };
+    WirelessStatus off;
+    off.phase = WirelessPhase::Unavailable;
+    off.issue = WirelessIssue::WifiOff;
+    x.ui.set_wireless(off);
+    x.t = now_ms();
+    save_shot("page-wifi-off", x.settle(), x.w, x.h);
+    CHECK(x.find(Hit::SwitchWifiOn, 0).w > 0);
+    x.tap(Hit::SwitchWifiOn);
+    x.tap(Hit::SwitchWifiOn); // once is enough
+    CHECK(asked == 1);
+    x.ui.wifi_stays_off();
+    x.t = now_ms();
+    save_shot("page-wifi-stays-off", x.settle(), x.w, x.h);
+    x.tap(Hit::SwitchWifiOn);
+    CHECK(asked == 2);
+    off.issue = WirelessIssue::Hotspot;
+    x.ui.set_wireless(off);
+    x.settle();
+    CHECK(x.find(Hit::SwitchWifiOn, 0).w == 0);
+    for (const auto issue : {WirelessIssue::PhoneForgot, WirelessIssue::NotAllowed}) {
+        off.issue = issue;
+        off.phone = "小明的 iPhone";
+        x.ui.set_wireless(off);
+        x.settle();
+        const int before = x.connects;
+        const size_t pairs = x.pairing.size();
+        CHECK(x.find(Hit::ConnectWireless, 0).right() < x.w && x.find(Hit::PairWireless, 1).x > 0);
+        x.tap(Hit::ConnectWireless);
+        x.ui.set_wireless(off);
+        x.settle();
+        x.tap(Hit::PairWireless, 1);
+        CHECK(x.connects == before + 1 && x.pairing.size() == pairs + 1 && x.pairing.back());
+    }
+    std::printf("[PASS] test_switch_wifi_on\n");
+}
+
 void test_connection_mode() {
     const std::vector<PairedPhone> phones = {{"小明的 iPhone", "A", "bt:11:22:33:44:55:66"}};
     Harness x(1180, 1040);
@@ -721,9 +811,12 @@ void test_connection_mode() {
         {LinkPhase::WaitingUsb, air(W::Connecting), P::WirelessConnecting, "wireless-connecting"},
         {LinkPhase::WaitingUsb, air(W::Unavailable), P::WirelessUnavailable, "wireless-unavailable"},
         {LinkPhase::WaitingUsb, trouble(I::Bluetooth), P::WirelessUnavailable, "wireless-no-bluetooth"},
+        {LinkPhase::WaitingUsb, trouble(I::BluetoothStarting), P::WaitingBluetooth, "wireless-waiting-bluetooth"},
+        {LinkPhase::Connecting, trouble(I::BluetoothStarting), P::Connecting, nullptr},
         {LinkPhase::WaitingUsb, trouble(I::Hotspot), P::WirelessUnavailable, "wireless-no-hotspot"},
+        {LinkPhase::WaitingUsb, trouble(I::PhoneForgot), P::WirelessUnavailable, "wireless-phone-forgot"},
+        {LinkPhase::WaitingUsb, trouble(I::NotAllowed), P::WirelessUnavailable, "wireless-not-allowed"},
         {LinkPhase::WaitingUsb, trouble(I::WifiOff), P::WirelessUnavailable, "wireless-wifi-off"},
-        {LinkPhase::WaitingUsb, trouble(I::WifiJoined), P::WirelessUnavailable, "wireless-wifi-joined"},
         {LinkPhase::WaitingUsb, trouble(I::FactoryPairing), P::FactoryPaired, "blocked-wireless"},
         {LinkPhase::Blocked, air(W::Off), P::FactoryPaired, "blocked-cable"},
         {LinkPhase::Blocked, air(W::Waiting), P::FactoryPaired, nullptr},
@@ -770,6 +863,44 @@ void test_connection_mode() {
         const AppUi::Frame with = x.settle();
         x.t += 5000; // a message would be over by now and change the page
         CHECK(with.page_kind == P::WirelessUnavailable && !x.ui.prepare(x.w, x.h, false, x.t).page_changed);
+    }
+
+    {
+        // Calling the phone at the user's request: one call per tap, and an answer in any case.
+        const auto label = [&](const char* shot) { save_shot(shot, x.settle(), x.w, x.h); };
+        show(LinkPhase::WaitingUsb, air(W::Waiting));
+        const RectF at = x.find(Hit::ConnectWireless, 0);
+        CHECK(at.w >= 100 && at.h >= 48);
+        x.tap(Hit::ConnectWireless);
+        CHECK(x.connects == 1);
+        label("page-wireless-calling");
+        const RectF now = x.find(Hit::ConnectWireless, 0);
+        CHECK(now.x == at.x && now.y == at.y);
+        x.tap(Hit::ConnectWireless);
+        CHECK(x.connects == 1);
+        x.ui.call_unanswered();
+        x.t = now_ms();
+        label("page-wireless-unanswered");
+        x.tap(Hit::ConnectWireless);
+        CHECK(x.connects == 2);
+        show(LinkPhase::WaitingUsb, trouble(I::BluetoothStarting)); // something else came up: that is the answer
+        CHECK(x.find(Hit::ConnectWireless, 0).w == 0);
+        show(LinkPhase::WaitingUsb, air(W::Waiting));
+        x.ui.call_unanswered(); // of a call nobody asked for
+        x.t = now_ms() + 100;
+        CHECK(!x.ui.prepare(x.w, x.h, false, x.t).page_changed);
+        x.tap(Hit::ConnectWireless);
+        CHECK(x.connects == 3);
+        x.ui.call_unanswered();
+        // Adding a phone while the Bluetooth is not ready.
+        WirelessStatus s = pairing("");
+        s.issue = I::BluetoothStarting;
+        CHECK(show(LinkPhase::WaitingUsb, s).page_kind == P::WirelessPairing && x.find(Hit::PairWireless, 0).w > 0);
+        x.t += 8000;
+        label("page-wireless-pairing-bluetooth");
+        x.tap(Hit::OpenSettings);
+        label("drawer-pairing-bluetooth");
+        x.tap(Hit::Done);
     }
 
     // The page itself offers to add a phone, and to stop again.
@@ -877,6 +1008,8 @@ int main(int argc, char** argv) {
     test_short_lived_messages();
     test_connection_mode();
     test_alert();
+    test_slow_wifi_note();
+    test_switch_wifi_on();
     std::printf("ALL UI UNIT TESTS PASSED!\n");
     return 0;
 }

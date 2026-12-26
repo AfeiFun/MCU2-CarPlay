@@ -54,7 +54,7 @@ for f in "$RUN"/carplayd.log*; do [ -f "$f" ] && mask < "$f" > "$D/$(basename "$
     echo "== Wi-Fi"; iw dev; iw dev wlan0 link; iw reg get
     timeout 4 dbus-send --system --print-reply --dest=net.connman /net/connman/technology/wifi net.connman.Technology.GetProperties |
         grep -A1 -E '"(Powered|Connected|Tethering)"' | grep -oE '"[A-Za-z]+"|true|false'
-    echo "== network"; ip -br addr; ip route; iptables -S INPUT | grep -E 'p2p|7000'
+    echo "== network"; ip -br addr; ip route; iptables -S INPUT | grep -E 'p2p|vtap|7000'
     echo "== port 7000"; netstat -ltnp 2>/dev/null | grep 7000
     echo "== microphone devices in use"
     for f in /proc/asound/card*/pcm*c/sub*/status; do echo "$f $(head -1 "$f")"; done | grep -v closed
@@ -63,7 +63,7 @@ for f in "$RUN"/carplayd.log*; do [ -f "$f" ] && mask < "$f" > "$D/$(basename "$
 
 dmesg | tail -n 1500 | grep -avE 'flow_ring|audit' | mask > "$D/kernel.txt"
 service_log wpa_supplicant '.'
-service_log connman 'version|Adding interface|Remove interface|wlan0|p2p-|error|fail'
+service_log connman 'version|Adding interface|Remove interface|wlan0|p2p-|vtap|error|fail'
 service_log btd 'BtLgit|BtRoot|INNOWARE|DM_ABNORMAL'
 service_log bsa_server 'Reason :|Key Missing|MGT|pair|Pair|SDP - Rcvd|CreateChroot'
 service_log audiod 'command|Pump error|voice|hfp|call'

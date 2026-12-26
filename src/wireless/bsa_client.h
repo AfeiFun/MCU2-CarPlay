@@ -42,6 +42,7 @@ struct PairedBtDevice {
     std::array<uint8_t, 16> link_key{};
     bool has_link_key = false;
     uint8_t key_type = 0;
+    bool forgotten = false; // the phone does not know the key any more: not to be called (see LostKeyCheck)
 };
 
 class WirelessBtStore {

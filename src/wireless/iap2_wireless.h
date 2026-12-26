@@ -37,8 +37,8 @@ struct Iap2WirelessConfig {
     std::string hw_version = "1.0";
 
     BdAddr bt_mac{};                     // Local car Bluetooth MAC (from BSA_DmGetConfig)
-    std::string wifi_ssid;               // P2P-GO SSID (e.g. "DIRECT-z4")
-    std::string wifi_passphrase;         // P2P-GO WPA2-PSK passphrase
+    std::string wifi_ssid;               // of our access point
+    std::string wifi_passphrase;         // WPA2-PSK
     std::array<uint8_t, 6> wifi_bssid{}; // Optional AP BSSID
     uint8_t wifi_channel = 149;          // 5 GHz channel (149 = 5745 MHz)
     uint8_t wifi_security = 2;           // 2 = WPA/WPA2
@@ -82,6 +82,7 @@ public:
     bool authenticated() const { return authenticated_; }
     bool wifi_config_sent() const { return wifi_config_sent_; }
     bool carplay_start_sent() const { return carplay_start_sent_; }
+    bool not_allowed() const { return refused_since_ != 0 && !carplay_start_sent_; } // CarPlay, by the phone
 
 private:
     bool flush_output();
@@ -101,6 +102,7 @@ private:
     bool identified_ = false;
     bool authenticated_ = false;
     bool subscribed_ = false;
+    uint64_t refused_since_ = 0;
     bool wifi_config_sent_ = false;
     bool carplay_start_sent_ = false;
     bool tx_failed_ = false;

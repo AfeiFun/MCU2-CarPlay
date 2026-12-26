@@ -171,6 +171,7 @@ int main(int argc, char** argv) {
     // What the last connection over each link was made with: its server is set up on one thread and
     // reports its session on another.
     std::atomic<int> wired_fps{60}, wireless_fps{60};
+    std::atomic<bool> in_call{false}; // over CarPlay
 
     UsbHost usb;
     LinkArbiter arbiter;
@@ -249,6 +250,8 @@ int main(int argc, char** argv) {
             refresh_phones();
         };
         actions.pair_wireless = [&](bool on) { wireless->set_pairing(on); };
+        actions.connect_wireless = [&] { wireless->connect_now(); };
+        actions.switch_wifi_on = [&] { wireless->switch_wifi_on(); };
         ui = std::make_unique<AppUi>(font_path, std::move(actions));
         ui->set_saved_settings(settings);
 
@@ -318,7 +321,8 @@ int main(int argc, char** argv) {
     };
     ap_cbs.on_audio_started = [&](int stype, const AudioFormat& fmt) {
         audio.on_audio_started(stype, fmt);
-        if (ui && stype == 100) ui->set_in_call(fmt.audio_type == "telephony");
+        if (stype == 100) in_call.store(fmt.audio_type == "telephony");
+        if (ui && stype == 100) ui->set_in_call(in_call.load());
         if (media_panel && (stype == 100 || stype == 102) && fmt.audio_type == "media") {
             media_panel->on_media_audio_started();
         }
@@ -328,6 +332,7 @@ int main(int argc, char** argv) {
     };
     ap_cbs.on_audio_stopped = [&](int stype) {
         audio.on_audio_stopped(stype);
+        if (stype == 100) in_call.store(false);
         if (ui && stype == 100) ui->set_in_call(false);
     };
     ap_cbs.on_mic_started = [&](const MicUplinkConfig& cfg) {
@@ -385,6 +390,11 @@ int main(int argc, char** argv) {
             refresh_phones();
             if (ui) ui->show_notice(added ? "手机已添加，正在连接" : "没有手机完成配对，可以再试一次");
         };
+        wh.in_call = [&] { return in_call.load(); };
+        wh.on_back_to_5ghz = [&] { if (ui) ui->show_alert("2.4G Wi-Fi 已断开，正在把 CarPlay 切回 5G，稍等几秒"); };
+        wh.on_wifi_stays_off = [&] { if (ui) ui->wifi_stays_off(); };
+        wh.on_no_answer = [&] { if (ui) ui->call_unanswered(); };
+        wh.on_slow_wifi = [&](int time) { if (ui) ui->set_slow_wifi(time); };
         wh.on_unblocked = [&](const std::string& id) {
             phone_book.forget(id);
             refresh_phones();
@@ -415,7 +425,8 @@ int main(int argc, char** argv) {
         touch_router = std::make_unique<TouchRouter>(
             [&]() { return ui->wants_touch(); },
             [&](const std::vector<HidTouchContact>& contacts) { hub.send_touch(contacts); },
-            [&](const std::vector<HidTouchContact>& contacts) { ui->on_touch(contacts); });
+            [&](const std::vector<HidTouchContact>& contacts) { ui->on_touch(contacts); },
+            [&](const HidTouchContact& c) { return ui->on_note(c); });
         touch = std::make_unique<TouchInput>(touch_dev, *renderer,
             [&](const std::vector<HidTouchContact>& contacts) { touch_router->route(contacts); });
         touch->start();

@@ -4,8 +4,10 @@
 
 namespace carplay {
 
-TouchRouter::TouchRouter(std::function<bool()> ui_active, Sink to_phone, Sink to_ui)
-    : ui_active_(std::move(ui_active)), to_phone_(std::move(to_phone)), to_ui_(std::move(to_ui)) {}
+TouchRouter::TouchRouter(std::function<bool()> ui_active, Sink to_phone, Sink to_ui,
+                         std::function<bool(const HidTouchContact&)> on_note)
+    : ui_active_(std::move(ui_active)), to_phone_(std::move(to_phone)), to_ui_(std::move(to_ui)),
+      on_note_(std::move(on_note)) {}
 
 void TouchRouter::release_phone_locked() {
     for (auto& c : last_phone_) c.down = false;
@@ -22,7 +24,7 @@ void TouchRouter::ui_opened() {
 void TouchRouter::route(const Contacts& contacts) {
     std::lock_guard<std::mutex> lk(mu_);
     if (contacts.empty()) {
-        if (owner_ == Owner::Ui) to_ui_({});
+        if (owner_ == Owner::Ui || owner_ == Owner::Note) to_ui_({});
         else to_phone_({});
         last_phone_.clear();
         owner_ = Owner::None;
@@ -33,7 +35,7 @@ void TouchRouter::route(const Contacts& contacts) {
     const bool ui = ui_active_();
     if (owner_ == Owner::None) {
         if (!any_down) return;
-        owner_ = ui ? Owner::Ui : Owner::Phone;
+        owner_ = ui ? Owner::Ui : on_note_ && on_note_(contacts.front()) ? Owner::Note : Owner::Phone;
     } else if (owner_ == Owner::Phone && ui) {
         release_phone_locked();
     } else if (owner_ == Owner::Ui && !ui) {
@@ -44,7 +46,7 @@ void TouchRouter::route(const Contacts& contacts) {
     if (owner_ == Owner::Phone) {
         last_phone_ = contacts;
         to_phone_(contacts);
-    } else if (owner_ == Owner::Ui) {
+    } else if (owner_ == Owner::Ui || owner_ == Owner::Note) {
         to_ui_(contacts);
     }
     if (!any_down) {

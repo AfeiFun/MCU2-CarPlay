@@ -146,6 +146,8 @@ bool WirelessBtStore::load(const std::string& path) {
             }
         } else if (field == "key_type") {
             d.key_type = static_cast<uint8_t>(std::atoi(v.c_str()));
+        } else if (field == "forgotten") {
+            d.forgotten = v == "1";
         }
     }
     for (const auto& [tag, d] : by_tag) {
@@ -172,6 +174,7 @@ bool WirelessBtStore::save(const std::string& path) const {
               << hex_encode(d.link_key.data(), d.link_key.size()) << "\n";
         }
         f << "dev." << tag << ".key_type=" << static_cast<int>(d.key_type) << "\n";
+        if (d.forgotten) f << "dev." << tag << ".forgotten=1\n";
     }
     return write_file_atomic(path, f.str()); // 0600: Link Keys are secrets
 }

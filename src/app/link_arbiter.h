@@ -77,11 +77,13 @@ private:
     uint64_t restart_until_ = 0;
 };
 
-// Pause before calling the phone again after `failures` attempts in a row: 3, 6, 12 ... 60 seconds.
+// Pause before calling the phone again after `failures` attempts in a row: 3, 6, 12, 15 seconds. When
+// nothing has suggested for ten minutes (`quiet_ms`) that somebody is coming, up to a minute.
 // No upper limit on attempts, unlike on the cable: the phone may simply be away for hours.
-constexpr uint64_t wireless_retry_ms(int failures) {
+constexpr uint64_t wireless_retry_ms(int failures, uint64_t quiet_ms) {
     const uint64_t ms = 3000ull << (failures <= 1 ? 0 : failures > 6 ? 5 : failures - 1);
-    return ms < 60000 ? ms : 60000;
+    const uint64_t most = quiet_ms < 10 * 60000 ? 15000 : 60000;
+    return ms < most ? ms : most;
 }
 
 } // namespace carplay

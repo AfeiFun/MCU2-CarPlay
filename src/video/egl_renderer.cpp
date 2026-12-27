@@ -241,8 +241,6 @@ struct VideoGlPipeline {
 
     void draw(EGLDisplay edpy, int win_w, int win_h, int cur_view_area,
               const std::shared_ptr<DecodedVideoFrame>& frame, uint64_t fgen) {
-        static const GLfloat quad[8] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
-
         // The maximized view area is the full 1920x1200 16:10 canvas, while the
         // card is 1180x1040; in both modes the stream fills the Tesla window 1:1.
         glViewport(0, 0, win_w, win_h);
@@ -320,8 +318,24 @@ struct VideoGlPipeline {
             }
 
             const PixelSize va = view_area_size(cur_view_area);
-            float sx = std::min(1.0f, static_cast<float>(va.w) / static_cast<float>(tex_w));
-            float sy = std::min(1.0f, static_cast<float>(va.h) / static_cast<float>(tex_h));
+            float sx = 1.0f, sy = 1.0f;
+            GLfloat draw_quad[8] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
+            if (frame->aspect_fit && win_w > 0 && win_h > 0) {
+                glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT);
+                const float fa = static_cast<float>(tex_w) / static_cast<float>(tex_h);
+                const float wa = static_cast<float>(win_w) / static_cast<float>(win_h);
+                float qx = 1.0f, qy = 1.0f;
+                if (fa > wa) qy = wa / fa;
+                else qx = fa / wa;
+                draw_quad[0] = -qx; draw_quad[1] = -qy;
+                draw_quad[2] =  qx; draw_quad[3] = -qy;
+                draw_quad[4] = -qx; draw_quad[5] =  qy;
+                draw_quad[6] =  qx; draw_quad[7] =  qy;
+            } else {
+                sx = std::min(1.0f, static_cast<float>(va.w) / static_cast<float>(tex_w));
+                sy = std::min(1.0f, static_cast<float>(va.h) / static_cast<float>(tex_h));
+            }
 
             glUseProgram(prog);
             glActiveTexture(GL_TEXTURE0);
@@ -334,7 +348,7 @@ struct VideoGlPipeline {
             glUniform1i(u_rg, active_uv_rg);
 
             glEnableVertexAttribArray(0);
-            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, quad);
+            glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, draw_quad);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         } else {
             glClearColor(0.05f, 0.06f, 0.08f, 1.0f);

@@ -49,6 +49,11 @@ public:
     // detects the still-attached phone and connects from scratch. Ignored without a session.
     void request_restart();
 
+    // Thread-safe: pause USB CarPlay ownership (e.g. while USB QuickTime screen mirroring uses
+    // the iPhone USB port) and wait until the current USB session has released its fd.
+    void set_paused(bool paused);
+    bool wait_idle(int timeout_ms);
+
     // Called from lwIP thread (same thread as UsbHost loop) to transmit an Ethernet frame over NCM.
     bool send_ncm_frame(const uint8_t* frame, size_t len);
 
@@ -71,6 +76,8 @@ private:
     std::atomic<bool> stop_{false};
     std::atomic<bool> connected_{false};
     std::atomic<bool> restart_{false};
+    std::atomic<bool> paused_{false};
+    std::atomic<bool> busy_{false};
     int wake_fd_ = -1;
     std::thread worker_;
 

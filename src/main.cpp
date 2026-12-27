@@ -17,7 +17,9 @@
 #include "oem_icon.h" // generated from assets/icon_settings.png
 #include "tesla/factory_bluetooth.h"
 #include "tesla/media_panel.h"
+#include "tesla/vehicle_state.h"
 #include "ui/app_ui.h"
+#include "usb/qt_mirror_client.h"
 #include "usb/usb_host.h"
 #include "video/egl_renderer.h"
 #include "video/vaapi_decoder.h"
@@ -245,6 +247,20 @@ int main(int argc, char** argv) {
     std::atomic<bool> in_call{false}; // over CarPlay
 
     UsbHost usb;
+    QtMirrorClient qt_mirror;
+    VehicleStateMonitor vehicle_state;
+    std::atomic<bool> want_mirror_mode{false};
+    std::atomic<bool> mirror_active{false};
+    std::atomic<bool> mirror_auto_exit_alert{false};
+    std::atomic<bool> mirror_audio_started{false};
+    AudioFormat mirror_audio_fmt;
+    mirror_audio_fmt.codec = AudioCodecKind::Lpcm;
+    mirror_audio_fmt.sample_rate = 48000;
+    mirror_audio_fmt.channels = 2;
+    mirror_audio_fmt.stream_type = 100;
+    mirror_audio_fmt.audio_type = "media";
+    mirror_audio_fmt.lpcm_le = true;
+    std::mutex mirror_audio_mu;
     LinkArbiter arbiter;
     arbiter.set_wireless_enabled(settings.connection == ConnectionMode::PreferWired);
     std::unique_ptr<WirelessLink> wireless; // created below, lives until the end
@@ -259,6 +275,7 @@ int main(int argc, char** argv) {
     // Frames still in the decoder when a session ends must not bring the old picture back.
     std::atomic<bool> video_live{false};
     auto show_frame = [&](std::shared_ptr<DecodedVideoFrame> frame) {
+        if (frame) frame->aspect_fit = mirror_active.load(std::memory_order_acquire);
         if (video_live.load()) renderer->push_frame(std::move(frame));
     };
 
@@ -330,6 +347,17 @@ int main(int argc, char** argv) {
         actions.pair_wireless = [&](bool on) { wireless->set_pairing(on); };
         actions.connect_wireless = [&] { wireless->connect_now(); };
         actions.switch_wifi_on = [&] { wireless->switch_wifi_on(); };
+        actions.set_usb_mirror = [&](bool on) {
+            if (on) {
+                if (vehicle_state.parked_state() == 0) {
+                    if (ui) ui->show_alert("请先挂入 P 挡再开启有线屏幕镜像");
+                    return;
+                }
+                want_mirror_mode.store(true, std::memory_order_release);
+            } else {
+                want_mirror_mode.store(false, std::memory_order_release);
+            }
+        };
         ui = std::make_unique<AppUi>(font_path, std::move(actions));
         ui->set_saved_settings(settings);
 
@@ -375,6 +403,8 @@ int main(int argc, char** argv) {
                 id = cable_phone_id;
             }
             phone_book.remember(id, phone.name, phone.controller_id, phone.device_id);
+            const int night = vehicle_state.night_state();
+            if (night >= 0) hub_ptr->send_night_mode(night == 1);
         }
         if (ui) {
             ui->set_session(active, phone.name, on_air ? wireless_fps.load() : wired_fps.load(), link);
@@ -498,7 +528,9 @@ int main(int argc, char** argv) {
             [&](bool visible) {
                 if (visible) {
                     bool fullscreen = true;
-                    {
+                    if (mirror_active.load(std::memory_order_acquire)) {
+                        fullscreen = true;
+                    } else {
                         std::lock_guard<std::mutex> lk(settings_mu);
                         fullscreen = settings.fullscreen;
                     }
@@ -507,7 +539,7 @@ int main(int argc, char** argv) {
                     if (fullscreen != currently_maximized) apply_window_layout(fullscreen);
                 }
                 if (visible && session_link.load() != LinkKind::None) hub.send_force_keyframe();
-                if (visible) wireless->call_now();
+                if (visible && !mirror_active.load(std::memory_order_acquire)) wireless->call_now();
                 if (!visible) ui->close_panel();
             });
         touch_router = std::make_unique<TouchRouter>(
@@ -659,6 +691,70 @@ int main(int argc, char** argv) {
 
     wireless->start();
 
+    // Configure USB QuickTime wired mirroring callbacks
+    {
+        QtMirrorClientCallbacks qcbs;
+        qcbs.on_state = [&](const std::string& st) {
+            if (!ui) return;
+            if (!mirror_active.load(std::memory_order_acquire)) return;
+            if (st == "waiting") ui->set_mirror_state(AppUi::MirrorState::WaitingUsb);
+            else if (st == "connecting") ui->set_mirror_state(AppUi::MirrorState::Connecting);
+            else if (st == "streaming") ui->set_mirror_state(AppUi::MirrorState::Streaming);
+        };
+        qcbs.on_video_config = [&](uint32_t w, uint32_t h, const Bytes& avcc) {
+            if (headless || !mirror_active.load(std::memory_order_acquire)) return;
+            LOGI(kTag, "USB mirror video config %ux%u (avcC=%zuB)", w, h, avcc.size());
+            video_live.store(true);
+            decoder.push_config(VideoCodec::H264, avcc);
+        };
+        qcbs.on_video_frame = [&](const uint8_t* data, size_t len) {
+            if (headless || !mirror_active.load(std::memory_order_acquire)) return;
+            decoder.push_packet(Bytes(data, data + len));
+        };
+        qcbs.on_audio_config = [&](const QtAudioConfig& cfg) {
+            if (!mirror_active.load(std::memory_order_acquire)) return;
+            std::lock_guard<std::mutex> lk(mirror_audio_mu);
+            mirror_audio_fmt.sample_rate = cfg.sample_rate > 0 ? static_cast<int>(cfg.sample_rate) : 48000;
+            mirror_audio_fmt.channels = cfg.channels > 0 ? static_cast<int>(cfg.channels) : 2;
+            mirror_audio_fmt.lpcm_le = true;
+            if (!mirror_audio_started.exchange(true, std::memory_order_acq_rel)) {
+                audio.on_audio_started(100, mirror_audio_fmt);
+            }
+        };
+        qcbs.on_audio_frame = [&](const uint8_t* data, size_t len) {
+            if (!mirror_active.load(std::memory_order_acquire)) return;
+            AudioFormat fmt_copy;
+            {
+                std::lock_guard<std::mutex> lk(mirror_audio_mu);
+                if (!mirror_audio_started.exchange(true, std::memory_order_acq_rel)) {
+                    audio.on_audio_started(100, mirror_audio_fmt);
+                }
+                fmt_copy = mirror_audio_fmt;
+            }
+            audio.on_audio_payload(100, fmt_copy, data, len, 0);
+        };
+        qt_mirror.set_callbacks(std::move(qcbs));
+    }
+
+    // Monitor Tesla Park gear (safety interlock for USB mirroring) and day/night mode (auto dark CarPlay)
+    {
+        VehicleStateMonitor::Callbacks vcbs;
+        vcbs.on_park_changed = [&](bool parked) {
+            if (!parked && (mirror_active.load(std::memory_order_acquire) ||
+                            want_mirror_mode.load(std::memory_order_acquire))) {
+                LOGI(kTag, "left Park while USB mirroring active; returning to CarPlay");
+                mirror_auto_exit_alert.store(true, std::memory_order_release);
+                want_mirror_mode.store(false, std::memory_order_release);
+            }
+        };
+        vcbs.on_night_changed = [&](bool night) {
+            LOGI(kTag, "syncing CarPlay nightMode=%d", night ? 1 : 0);
+            hub.send_night_mode(night);
+        };
+        vehicle_state.set_callbacks(std::move(vcbs));
+        vehicle_state.start();
+    }
+
     LOGI(kTag, "carplayd running (press Ctrl-C or SIGTERM to stop cleanly)");
 
     // Watches over calls: is there a microphone signal, and does the car's own hands-free have the call?
@@ -667,6 +763,51 @@ int main(int argc, char** argv) {
     const auto db = [](double v) { return v > 0 ? 20.0 * std::log10(v / 32768.0) : -120.0; };
     while (!g_stop.load()) {
         ::usleep(100000);
+        const bool want_m = want_mirror_mode.load(std::memory_order_acquire);
+        const bool cur_m = mirror_active.load(std::memory_order_acquire);
+        if (want_m && !cur_m) {
+            if (vehicle_state.parked_state() == 0) {
+                want_mirror_mode.store(false, std::memory_order_release);
+                if (ui) ui->show_alert("请先挂入 P 挡再开启有线屏幕镜像");
+            } else {
+                LOGI(kTag, "switching to P-gear USB QuickTime wired screen mirroring...");
+                mirror_active.store(true, std::memory_order_release);
+                if (ui) ui->set_mirror_state(AppUi::MirrorState::WaitingUsb);
+                arbiter.set_wireless_enabled(false);
+                usb.set_paused(true);
+                usb.wait_idle(2500);
+                wireless->wait_closed(1500);
+                video_live.store(false);
+                if (renderer) renderer->clear_video();
+                decoder.reset();
+                if (!headless) apply_window_layout(true);
+                qt_mirror.start(1920, 1200);
+            }
+        } else if (!want_m && cur_m) {
+            LOGI(kTag, "exiting USB QuickTime wired screen mirroring, returning to CarPlay...");
+            qt_mirror.stop();
+            mirror_active.store(false, std::memory_order_release);
+            if (mirror_audio_started.exchange(false, std::memory_order_acq_rel)) {
+                audio.on_audio_stopped(100);
+            }
+            video_live.store(false);
+            if (renderer) renderer->clear_video();
+            decoder.reset();
+            if (ui) ui->set_mirror_state(AppUi::MirrorState::Off);
+            bool saved_full = false;
+            bool saved_wireless = false;
+            {
+                std::lock_guard<std::mutex> lk(settings_mu);
+                saved_full = settings.fullscreen;
+                saved_wireless = (settings.connection == ConnectionMode::PreferWired);
+            }
+            if (!headless) apply_window_layout(saved_full);
+            arbiter.set_wireless_enabled(saved_wireless);
+            usb.set_paused(false);
+            if (mirror_auto_exit_alert.exchange(false, std::memory_order_acq_rel) && ui) {
+                ui->show_alert("已离开 P 挡，自动退回 CarPlay");
+            }
+        }
         const uint64_t now = now_ms();
         if (now >= next_mic_log) {
             next_mic_log = now + 1000;
@@ -702,6 +843,8 @@ int main(int argc, char** argv) {
     }
 
     LOGI(kTag, "Shutting down carplayd...");
+    vehicle_state.stop();
+    qt_mirror.stop();
     wireless->request_stop(); // winds up while the rest does; waited for last
     usb.stop();
     phone_link.stop();

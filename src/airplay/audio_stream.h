@@ -19,6 +19,7 @@ struct AudioFormat {
     int stream_type = 100; // 100=MainAudio, 101=AltAudio, 102=MainHighAudio
     std::string audio_type = "media";
     int latency_ms = 0; // how late the phone expects it to be heard; 0 = not said
+    bool lpcm_le = false; // false = AirPlay wired LPCM (16-bit signed BE); true = 16-bit signed LE
 
     static AudioFormat from_bits(uint64_t bits, int stream_type, const std::string& audio_type);
 };

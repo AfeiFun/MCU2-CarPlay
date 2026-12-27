@@ -336,10 +336,18 @@ void AudioMixer::push_payload(int stream_type, const AudioFormat& fmt, const uin
         size_t frames = total_samples / static_cast<size_t>(std::max(1, fmt.channels));
         if (frames == 0) return;
         std::vector<float> tmp(frames * static_cast<size_t>(fmt.channels));
-        // CarPlay wired LPCM is 16-bit signed Big-Endian!
-        for (size_t i = 0; i < tmp.size(); ++i) {
-            int16_t s = static_cast<int16_t>((static_cast<uint16_t>(data[i * 2]) << 8) | data[i * 2 + 1]);
-            tmp[i] = static_cast<float>(s) / 32768.0f;
+        if (fmt.lpcm_le) {
+            for (size_t i = 0; i < tmp.size(); ++i) {
+                int16_t s = static_cast<int16_t>(
+                    static_cast<uint16_t>(data[i * 2]) | (static_cast<uint16_t>(data[i * 2 + 1]) << 8));
+                tmp[i] = static_cast<float>(s) / 32768.0f;
+            }
+        } else {
+            // CarPlay wired LPCM is 16-bit signed Big-Endian!
+            for (size_t i = 0; i < tmp.size(); ++i) {
+                int16_t s = static_cast<int16_t>((static_cast<uint16_t>(data[i * 2]) << 8) | data[i * 2 + 1]);
+                tmp[i] = static_cast<float>(s) / 32768.0f;
+            }
         }
         push_decoded_locked(ch, tmp, fmt.sample_rate, fmt.channels, lost);
     } else if (fmt.codec == AudioCodecKind::Opus && ch.opus) {

@@ -357,7 +357,8 @@ struct Harness {
                   [this](const std::string& wired, const std::string& air) { forgotten.push_back(wired + "|" + air); },
                   [this](bool on) { pairing.push_back(on); },
                   [this] { ++connects; },
-                  [this] { if (wifi_on) wifi_on(); }}) {}
+                  [this] { if (wifi_on) wifi_on(); },
+                  nullptr}) {}
 
     AppUi::Frame settle() { // long enough for the slide and the resize delay
         for (int i = 0; i < 20; ++i) { t += 30; ui.prepare(w, h, video, t); }

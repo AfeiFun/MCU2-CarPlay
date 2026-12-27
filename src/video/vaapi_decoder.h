@@ -22,6 +22,7 @@ struct DecodedVideoFrame {
     int width = 0;
     int height = 0;
     bool is_vaapi = false;
+    bool aspect_fit = false;      // true for USB screen mirroring: preserve aspect ratio with black bars
     void* va_display = nullptr;   // VADisplay when is_vaapi == true
     AVFrame* va_frame = nullptr;  // Owned AVFrame ref keeping VASurfaceID alive
     std::vector<uint8_t> y_plane; // Used only in SW fallback

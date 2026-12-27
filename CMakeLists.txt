@@ -85,6 +85,7 @@ add_library(carplay_core STATIC
     src/common/tlv8.cpp
     src/usb/ncm_codec.c
     src/usb/usb_host.cpp
+    src/usb/qt_mirror_client.cpp
     src/net/lwip_stack.cpp
     src/net/net_stack.cpp
     src/net/posix_stack.cpp
@@ -93,6 +94,7 @@ add_library(carplay_core STATIC
     src/apple/lockdown.cpp
     src/apple/iap2_link.cpp
     src/apple/iap2_session.cpp
+    src/apple/qt_mirror_protocol.cpp
     src/airplay/hap_crypto.cpp
     src/airplay/rtsp.cpp
     src/airplay/hid.cpp
@@ -110,6 +112,7 @@ add_library(carplay_core STATIC
     src/tesla/factory_bluetooth.cpp
     src/tesla/media_card.cpp
     src/tesla/media_panel.cpp
+    src/tesla/vehicle_state.cpp
 )
 target_include_directories(carplay_core PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${AVCODEC_INCLUDE_DIRS})
 target_include_directories(carplay_core PUBLIC
@@ -211,7 +214,20 @@ target_link_libraries(carplay_wireless PUBLIC
 )
 target_compile_options(carplay_wireless PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 
+# --- Standalone 5s CLI probe for Apple USB QuickTime Valeria mirroring ---
+add_executable(qt-mirror-probe
+    src/tools/qt_mirror_probe.cpp
+)
+target_link_libraries(qt-mirror-probe PRIVATE carplay_core)
+target_compile_options(qt-mirror-probe PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+
 # --- Offline unit tests (ctest) ---
+add_executable(test_qt_mirror
+    tests/test_qt_mirror.cpp
+)
+target_link_libraries(test_qt_mirror PRIVATE carplay_core)
+target_compile_options(test_qt_mirror PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+
 add_executable(test_protocol
     tests/test_protocol.cpp
 )
@@ -250,6 +266,6 @@ target_compile_definitions(test_links PRIVATE FAKE_BSA="$<TARGET_FILE:fake_bsa>"
 add_dependencies(test_links fake_bsa)
 
 enable_testing()
-foreach(t protocol ui media wireless links)
+foreach(t protocol ui media wireless links qt_mirror)
     add_test(NAME ${t} COMMAND test_${t})
 endforeach()

@@ -27,6 +27,8 @@ struct UiActions {
     std::function<void()> connect_wireless;
     // Switch the car's Wi-Fi on. wifi_stays_off() if that does not work.
     std::function<void()> switch_wifi_on;
+    // Start or stop P-gear USB QuickTime wired screen mirroring.
+    std::function<void(bool on)> set_usb_mirror;
 };
 
 // Waiting page and settings drawer: state, layout, touch handling and drawing (into memory;
@@ -34,6 +36,8 @@ struct UiActions {
 // thread; prepare() belongs to the render thread.
 class AppUi {
 public:
+    enum class MirrorState { Off, WaitingUsb, Connecting, Streaming };
+
     enum class Page {
         WaitingUsb, WaitingTrust, Connecting, Applying, Failed,
         WaitingAny,         // the cable or the paired phone over the air, whichever comes first
@@ -43,11 +47,13 @@ public:
         WirelessConnecting,
         WirelessUnavailable,
         FactoryPaired,      // the phone has to be removed from the car's own Bluetooth first
+        MirrorWaiting,      // USB wired screen mirroring waiting for cable
+        MirrorConnecting,   // USB wired screen mirroring negotiating QuickTime Valeria stream
     };
     enum class Hit {
         None, OpenSettings, Done, Connection, Size, Layout, Fps, Codec, PairWireless, ConnectWireless, SwitchWifiOn, TogglePhone,
         ForgetWired, ForgetWireless, ForgetAll, // index = phone
-        ToggleAdvanced, BgRender, MediaPanel, ToggleStatus, Apply, CloseNote, QuickCard
+        ToggleAdvanced, BgRender, MediaPanel, ToggleStatus, Apply, CloseNote, QuickCard, ToggleMirror
     };
 
     struct HitBox {
@@ -95,6 +101,7 @@ public:
     void set_session(bool active, const std::string& phone_name, int fps, LinkKind link = LinkKind::Wired);
     void set_video_info(const std::string& codec);
     void set_in_call(bool in_call);
+    void set_mirror_state(MirrorState st);
     void call_unanswered(); // after UiActions::connect_wireless
     void wifi_stays_off();  // after UiActions::switch_wifi_on
     void show_notice(std::string text); // for a moment, at the foot of the drawer
@@ -152,6 +159,7 @@ private:
         bool advanced_open = false;
         bool status_open = false;
         bool can_apply = false;
+        bool mirror_on = false;
         std::string hint;
         std::vector<std::pair<std::string, std::string>> status;
         bool operator==(const PanelView& o) const {
@@ -162,6 +170,7 @@ private:
                    pressed == o.pressed && pressed_index == o.pressed_index &&
                    scroll == o.scroll && advanced_open == o.advanced_open &&
                    status_open == o.status_open && can_apply == o.can_apply &&
+                   mirror_on == o.mirror_on &&
                    hint == o.hint && status == o.status;
         }
     };
@@ -225,6 +234,7 @@ private:
     int session_fps_ = 0;
     std::string session_codec_;
     bool in_call_ = false;
+    MirrorState mirror_state_ = MirrorState::Off;
     bool applying_ = false;
     bool applying_gap_seen_ = false;
     uint64_t applying_since_ = 0;
@@ -264,6 +274,8 @@ private:
     bool page_drawn_ = false, panel_drawn_ = false;
     bool quick_drawn_ = false;
     int quick_canvas_w_ = 0, quick_canvas_h_ = 0;
+    int quick_mode_ = 0; // 0 = none, 1 = fullscreen->card, 2 = card->mirror, 3 = mirror->exit
+    int quick_drawn_mode_ = 0;
     RectF quick_rect_; // window pixels; w = 0: not shown
     uint64_t quick_until_ = 0; // shortcut is visible until this time; hidden area still reveals it
     bool quick_full_video_ = false;

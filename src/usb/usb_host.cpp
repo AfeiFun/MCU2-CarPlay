@@ -338,6 +338,21 @@ void UsbHost::request_restart() {
     wake();
 }
 
+void UsbHost::set_paused(bool paused) {
+    paused_.store(paused, std::memory_order_release);
+    if (paused) restart_.store(true, std::memory_order_release);
+    wake();
+}
+
+bool UsbHost::wait_idle(int timeout_ms) {
+    const uint64_t deadline = now_ms() + static_cast<uint64_t>(std::max(0, timeout_ms));
+    while (busy_.load(std::memory_order_acquire) || connected_.load(std::memory_order_acquire)) {
+        if (now_ms() >= deadline) return false;
+        ::usleep(20000);
+    }
+    return true;
+}
+
 bool UsbHost::send_mux_packet(const uint8_t* data, size_t len) {
     if (!connected_.load(std::memory_order_acquire) || len == 0 || len > USBMUX_FRAME_MAX) {
         return false;
@@ -359,6 +374,16 @@ void UsbHost::run_loop() {
     }
     bool logged_waiting = false;
     while (!stop_.load()) {
+        if (paused_.load(std::memory_order_acquire)) {
+            logged_waiting = false;
+            struct pollfd p { wake_fd_, POLLIN, 0 };
+            if (::poll(&p, 1, 200) > 0 && (p.revents & POLLIN)) {
+                uint64_t v = 0;
+                ssize_t r = ::read(wake_fd_, &v, sizeof(v));
+                (void)r;
+            }
+            continue;
+        }
         std::string dev_name;
         if (!find_iphone_sysfs(dev_name)) {
             if (!logged_waiting) {
@@ -375,10 +400,12 @@ void UsbHost::run_loop() {
             continue;
         }
         logged_waiting = false;
+        busy_.store(true, std::memory_order_release);
         run_device_session(dev_name);
-        if (!stop_.load()) {
+        busy_.store(false, std::memory_order_release);
+        if (!stop_.load() && !paused_.load(std::memory_order_acquire)) {
             // Brief cool-down to avoid rapid USB hub churn
-            for (int i = 0; i < 15 && !stop_.load(); ++i) {
+            for (int i = 0; i < 15 && !stop_.load() && !paused_.load(std::memory_order_acquire); ++i) {
                 if (on_tick_) on_tick_();
                 ::usleep(100000);
             }

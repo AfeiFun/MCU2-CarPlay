@@ -140,4 +140,9 @@ void SessionHub::send_view_area(int index) {
     for (AirPlayServer* s : servers_) if (s) s->send_view_area(index);
 }
 
+void SessionHub::send_night_mode(bool night) {
+    std::lock_guard<std::mutex> lk(servers_mu_);
+    for (AirPlayServer* s : servers_) if (s) s->send_night_mode(night);
+}
+
 } // namespace carplay

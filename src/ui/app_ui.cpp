@@ -196,6 +196,12 @@ void AppUi::set_in_call(bool in_call) {
     in_call_ = in_call;
 }
 
+void AppUi::set_mirror_state(MirrorState st) {
+    std::lock_guard<std::mutex> lk(mu_);
+    mirror_state_ = st;
+    if (st != MirrorState::Off) close_locked();
+}
+
 void AppUi::show_notice(std::string text) {
     std::lock_guard<std::mutex> lk(mu_);
     notice_ = std::move(text);
@@ -231,7 +237,7 @@ void AppUi::close_locked() {
 
 bool AppUi::wants_touch() const {
     std::lock_guard<std::mutex> lk(mu_);
-    return panel_open_ || page_visible_;
+    return panel_open_ || page_visible_ || mirror_state_ != MirrorState::Off;
 }
 
 bool AppUi::on_note(const HidTouchContact& c) const {
@@ -253,6 +259,10 @@ bool AppUi::has_alert(uint64_t now) const {
 }
 
 AppUi::Page AppUi::current_page_locked(uint64_t now) const {
+    if (mirror_state_ == MirrorState::WaitingUsb) return Page::MirrorWaiting;
+    if (mirror_state_ == MirrorState::Connecting || mirror_state_ == MirrorState::Streaming) {
+        return Page::MirrorConnecting;
+    }
     const uint64_t age = now > phase_since_ ? now - phase_since_ : 0;
     if (wireless_.phase == WirelessPhase::Pairing) return Page::WirelessPairing;
     // The cable has the say, except where it waits for the user or got stuck.
@@ -345,10 +355,11 @@ void AppUi::move_locked(float x, float y) {
 }
 
 void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
-    enum class Todo { None, Apply, Forget, Pair, Connect, WifiOn } todo = Todo::None;
+    enum class Todo { None, Apply, Forget, Pair, Connect, WifiOn, Mirror } todo = Todo::None;
     Settings apply_settings;
     PairedPhone forget;
     bool pair_on = false;
+    bool mirror_on = false;
     {
         std::lock_guard<std::mutex> lk(mu_);
         int down = 0;
@@ -377,6 +388,13 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
         dragging_ = false;
         pressed_ = Hit::None;
         const HitBox* h = find_hit_locked(x, y);
+        if (!was_drag && !panel_open_ && !page_visible_ && mirror_state_ == MirrorState::Streaming &&
+            (!h || h->id != Hit::QuickCard)) {
+            // Tapping anywhere on the mirrored phone video toggles the exit button overlay.
+            const uint64_t now = now_ms();
+            quick_until_ = (now < quick_until_) ? 0 : (now + 4000);
+            return;
+        }
         if (was_drag || !h || h->id != pressed || h->index != index) return;
 
         const uint64_t now = now_ms();
@@ -395,9 +413,19 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
                 break;
             case Hit::Done: close_locked(); break;
             case Hit::CloseNote: slow_wifi_closed_ = slow_wifi_; break;
+            case Hit::ToggleMirror:
+                mirror_on = (index == 1);
+                todo = Todo::Mirror;
+                break;
             case Hit::QuickCard:
                 if (now < quick_until_) {
-                    if (saved_.fullscreen) {
+                    if (quick_mode_ == 3) {
+                        mirror_on = false;
+                        todo = Todo::Mirror;
+                    } else if (quick_mode_ == 2) {
+                        mirror_on = true;
+                        todo = Todo::Mirror;
+                    } else if (saved_.fullscreen) {
                         apply_settings = saved_;
                         apply_settings.fullscreen = false;
                         todo = Todo::Apply;
@@ -498,6 +526,7 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
     if (todo == Todo::Pair && actions_.pair_wireless) actions_.pair_wireless(pair_on);
     if (todo == Todo::Connect && actions_.connect_wireless) actions_.connect_wireless();
     if (todo == Todo::WifiOn && actions_.switch_wifi_on) actions_.switch_wifi_on();
+    if (todo == Todo::Mirror && actions_.set_usb_mirror) actions_.set_usb_mirror(mirror_on);
     if (todo == Todo::Apply && actions_.apply) {
         const ApplyResult r = actions_.apply(apply_settings);
         std::lock_guard<std::mutex> lk(mu_);
@@ -549,6 +578,7 @@ AppUi::PanelView AppUi::panel_view_locked(int w, int h, uint64_t now) const {
     v.wireless = wireless_;
     v.session = session_link_;
     v.can_apply = draft_ != saved_ && (!in_call_ || !interrupts_locked());
+    v.mirror_on = mirror_state_ != MirrorState::Off;
     v.hint = hint_locked(now);
     v.status.push_back({"状态", session_active_ ? "已连接" : (phone_connected_locked() ? "正在连接" : "未连接")});
     if (session_active_) {
@@ -589,6 +619,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     PanelView panel;
     bool panel_open = false;
     bool quick_visible = false;
+    int quick_mode = 0;
     std::string alert;
     bool note = false;
     RectF pressed_button;
@@ -605,12 +636,23 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
             }
         }
         panel_open = panel_open_;
-        const bool full_video = has_video && !panel_open && win_w >= 1800 && win_h >= 1160;
-        if (full_video != quick_full_video_) {
-            quick_full_video_ = full_video;
-            if (full_video) quick_until_ = now + 4000; // briefly introduce the shortcut on entering fullscreen
+        if (has_video && !panel_open) {
+            if (mirror_state_ == MirrorState::Streaming) {
+                quick_mode = 3; // exit wired screen mirroring
+            } else if (win_w >= 1800 && win_h >= 1160) {
+                quick_mode = 1; // fullscreen CarPlay -> card
+            } else {
+                quick_mode = 2; // card CarPlay -> P-gear wired screen mirroring
+            }
         }
-        quick_visible = full_video && now < quick_until_;
+        const bool has_quick = quick_mode != 0;
+        if (quick_mode != quick_mode_) {
+            quick_mode_ = quick_mode;
+            quick_full_video_ = has_quick;
+            if (quick_mode == 1 || quick_mode == 3) quick_until_ = now + 4000;
+            else quick_until_ = 0; // card-mode mirror shortcut stays hidden until bottom-right tap
+        }
+        quick_visible = has_quick && now < quick_until_;
         page.w = win_w;
         page.h = win_h;
         page.page = current_page_locked(now);
@@ -658,31 +700,43 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
         note_rect_ = note ? out.alert_rect : RectF{};
     }
 
-    // While CarPlay is playing fullscreen, a small pill near the bottom-right switches
-    // the saved mode back to the card. It auto-hides after 4s; tapping the same corner
-    // reveals it again without affecting the CarPlay picture.
-    const bool full_video = has_video && !panel_open && win_w >= 1800 && win_h >= 1160;
+    // Bottom-right auto-hiding shortcut pill:
+    //   mode 1 (fullscreen CarPlay): "卡片" (shrink back to card)
+    //   mode 2 (card CarPlay):       "投屏" (enter P-gear USB wired screen mirroring)
+    //   mode 3 (wired mirroring):    "退出投屏" (exit mirroring and return to CarPlay)
     RectF quick_rect{};
-    if (full_video) {
-        constexpr int bw = 132, bh = 60;
-        const int right = win_w - 100; // shifted left toward the reachable center of the cabin
-        const int bottom = win_h - 16; // same horizontal band as the CarPlay dock, right-aligned
+    if (quick_mode != 0) {
+        const int bw = quick_mode == 3 ? 168 : 132;
+        constexpr int bh = 60;
+        const int right = win_w >= 1800 ? (win_w - 100) : (win_w - 28);
+        const int bottom = win_h >= 1160 ? (win_h - 16) : (win_h - 18);
         quick_rect = {static_cast<float>(right - bw), static_cast<float>(bottom - bh),
                       static_cast<float>(bw), static_cast<float>(bh)};
-        if (!quick_drawn_ || quick_canvas_w_ != bw || quick_canvas_h_ != bh) {
+        if (!quick_drawn_ || quick_canvas_w_ != bw || quick_canvas_h_ != bh || quick_drawn_mode_ != quick_mode) {
             quick_canvas_.resize(bw, bh);
             Canvas& c = quick_canvas_;
             c.reset_clip();
             c.clear();
             c.round_rect({0, 0, static_cast<float>(bw), static_cast<float>(bh)}, bh / 2.0f, kPanel.alpha(0.88f));
             c.round_rect_stroke({1, 1, bw - 2.0f, bh - 2.0f}, (bh - 2.0f) / 2.0f, 1.5f, kText.alpha(0.26f));
-            // Two overlapping rounded cards as the shortcut icon, sized like a dock item.
-            c.round_rect_stroke({14, 16, 26, 20}, 5, 2.2f, kText.alpha(0.90f));
-            c.round_rect({21, 22, 26, 20}, 5, kAccent);
-            c.text(font_, "卡片", 58, 38, 22, kText, true);
+            if (quick_mode == 3) {
+                c.line(22, 22, 38, 38, 3.0f, kRed);
+                c.line(38, 22, 22, 38, 3.0f, kRed);
+                c.text(font_, "退出投屏", 54, 38, 22, kText, true);
+            } else if (quick_mode == 2) {
+                c.round_rect_stroke({16, 17, 28, 20}, 4, 2.2f, kAccent);
+                c.line(23, 42, 37, 42, 2.5f, kText.alpha(0.85f));
+                c.text(font_, "投屏", 58, 38, 22, kText, true);
+            } else {
+                // Two overlapping rounded cards as the shortcut icon, sized like a dock item.
+                c.round_rect_stroke({14, 16, 26, 20}, 5, 2.2f, kText.alpha(0.90f));
+                c.round_rect({21, 22, 26, 20}, 5, kAccent);
+                c.text(font_, "卡片", 58, 38, 22, kText, true);
+            }
             quick_drawn_ = true;
             quick_canvas_w_ = bw;
             quick_canvas_h_ = bh;
+            quick_drawn_mode_ = quick_mode;
             out.quick_changed = true;
         }
         if (quick_visible) {
@@ -868,8 +922,11 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
     const float w = static_cast<float>(v.w), h = static_cast<float>(v.h);
     const bool wide = w >= 1.5f * h;
     const float s = std::clamp(std::min(w / (wide ? 1920.0f : 1180.0f), h / 1040.0f), 0.5f, 1.25f);
-    const bool busy = v.page == Page::Connecting || v.page == Page::Applying || v.page == Page::WirelessConnecting;
-    const bool cable = (v.page == Page::FactoryPaired && !v.on_cable) || v.page == Page::WaitingUsb || v.page == Page::WirelessNoPhone || v.page == Page::WirelessUnavailable;
+    const bool busy = v.page == Page::Connecting || v.page == Page::Applying ||
+                      v.page == Page::WirelessConnecting || v.page == Page::MirrorConnecting;
+    const bool cable = (v.page == Page::FactoryPaired && !v.on_cable) || v.page == Page::WaitingUsb ||
+                       v.page == Page::WirelessNoPhone || v.page == Page::WirelessUnavailable ||
+                       v.page == Page::MirrorWaiting;
     const bool air = v.page == Page::WaitingAny || v.page == Page::WaitingBluetooth || v.page == Page::WirelessPairing || v.page == Page::WirelessConnecting;
     const Color accent = v.page == Page::WaitingTrust || v.page == Page::FactoryPaired ? kAmber : v.page == Page::Failed ? kRed : kAccent;
 
@@ -980,6 +1037,20 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
             detail = "“" + phone + "”还和车机自带的蓝牙配对着，可能让 CarPlay 通话没有声音，或无线连不上";
             break;
         }
+        case Page::MirrorWaiting:
+            title = "有线屏幕镜像（仅 P 挡）";
+            detail = "用数据线连接 iPhone，即可 60 帧全屏镜像手机画面与声音";
+            action = "返回 CarPlay";
+            action_index = 0;
+            action_id = Hit::ToggleMirror;
+            break;
+        case Page::MirrorConnecting:
+            title = "正在启动有线屏幕镜像";
+            detail = "正在握手并拉取 60 帧音视频流，请保持手机解锁、不要拔线";
+            action = "退出镜像";
+            action_index = 0;
+            action_id = Hit::ToggleMirror;
+            break;
     }
     if (!v.notice.empty()) detail = v.notice;
 
@@ -1103,7 +1174,9 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
         if (action_index == 1) c.round_rect(b, bh / 2, kAccentFrom, kAccentTo);
         else c.round_rect(b, bh / 2, rgb(0x262935));
         c.text(font_, action, b.cx(), b.cy() + fs * 0.36f, fs, kText, false, Canvas::Align::Center);
-        buttons.push_back({b, action_id, action_id == Hit::PairWireless ? action_index : 0, false});
+        buttons.push_back({b, action_id,
+                           (action_id == Hit::PairWireless || action_id == Hit::ToggleMirror) ? action_index : 0,
+                           false});
         if (!action2.empty()) {
             const RectF b2{b.right() + between, b.y, bw2, bh};
             c.round_rect(b2, bh / 2, rgb(0x262935));
@@ -1120,13 +1193,24 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
     draw_sliders_icon(c, btn.x + pad + icon / 2, btn.cy(), icon, kText, fill);
     c.text(font_, "设置", btn.x + pad + icon + gap, btn.cy() + fs * 0.36f, fs, kText);
     buttons.insert(buttons.begin(), {btn, Hit::OpenSettings, 0, false});
+
+    // Waiting-page top-right wired mirror entry right beside the Settings pill.
+    const bool in_mirror = v.page == Page::MirrorWaiting || v.page == Page::MirrorConnecting;
+    const char* mlabel = in_mirror ? "退出投屏" : "有线投屏";
+    const float mbw = pad * 2 + font_.measure(mlabel, fs);
+    const RectF mbtn{btn.x - mbw - 16 * s, 32 * s, mbw, bh};
+    c.round_rect(mbtn, bh / 2, in_mirror ? rgb(0x3D2630) : fill);
+    c.round_rect_stroke(mbtn, bh / 2, 1.5f, (in_mirror ? kRed : kAccent).alpha(0.45f));
+    c.text(font_, mlabel, mbtn.cx(), mbtn.cy() + fs * 0.36f, fs, kText, false, Canvas::Align::Center);
+    buttons.insert(buttons.begin() + 1, {mbtn, Hit::ToggleMirror, in_mirror ? 0 : 1, false});
     return buttons;
 }
 
 void AppUi::animate_dots(Page page, uint64_t now, std::vector<Dot>& out) const {
     if (dot_anchors_.empty()) return;
     const float t = static_cast<float>(now % 1800) / 1800.0f;
-    if ((page == Page::Connecting || page == Page::Applying || page == Page::WirelessConnecting) && dot_anchors_.size() >= 2) {
+    if ((page == Page::Connecting || page == Page::Applying ||
+         page == Page::WirelessConnecting || page == Page::MirrorConnecting) && dot_anchors_.size() >= 2) {
         const Dot &a = dot_anchors_[0], &b = dot_anchors_[1];
         for (int i = 0; i < 3; ++i) {
             const float p = std::fmod(t + i / 3.0f, 1.0f);
@@ -1285,6 +1369,30 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
     pair(pad, inner, false, Hit::Layout, {1, 0}, v.draft.fullscreen,
          {"全屏", "卡片"}, {"最大化显示", "右侧卡片"});
     y += 24 * u;
+
+    section("有线屏幕镜像");
+    {
+        const RectF r{pad, y, inner, 88 * u};
+        const float mbw = 104 * u;
+        const RectF mb{r.right() - mbw - 16 * u, r.y + (r.h - 54 * u) / 2, mbw, 54 * u};
+        c.round_rect(r, 18 * u, kTile);
+        if (v.mirror_on) c.round_rect_stroke(r, 18 * u, 2.5f * u, kAccent);
+        const int m_idx = v.mirror_on ? 0 : 1;
+        const bool down = pressed(Hit::ToggleMirror, m_idx);
+        if (v.mirror_on) {
+            c.round_rect(mb, mb.h / 2, down ? rgb(0x52313A) : rgb(0x42262E));
+        } else {
+            c.round_rect(mb, mb.h / 2, down ? kAccentTo : kAccentFrom, kAccentTo);
+        }
+        c.text(font_, v.mirror_on ? "退出" : "开启", mb.cx(), mb.cy() + 8 * u, 22 * u, kText, true,
+               Canvas::Align::Center);
+        c.text(font_, v.mirror_on ? "正在镜像手机屏幕" : "P 挡全屏镜像 iPhone",
+               r.x + 22 * u, r.y + 39 * u, 24 * u, kText);
+        c.text(font_, v.mirror_on ? "挂离 P 挡或点右侧按钮自动回 CarPlay" : "60 帧有线画质 · 无需拔插数据线",
+               r.x + 22 * u, r.y + 68 * u, 18 * u, kTextDim);
+        hits.push_back({{mb.x - 12 * u, r.y, mb.w + 28 * u, r.h}, Hit::ToggleMirror, m_idx, true});
+        y += (88 + 24) * u;
+    }
 
     const auto fold_card = [&](const char* title, bool open, float open_h, const std::string& summary,
                                const Color& summary_color, Hit id) {

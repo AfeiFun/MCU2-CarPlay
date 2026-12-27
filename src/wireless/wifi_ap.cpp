@@ -13,6 +13,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <net/if.h>
+#include <sstream>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -106,6 +107,34 @@ bool link_exists(const std::string& ifname) {
     return ::access(("/sys/class/net/" + ifname).c_str(), F_OK) == 0;
 }
 void sleep_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+// While the car looks for Wi-Fis (every 30 s without one, all the time while its list is open), the chip leaves
+// our channel for up to 130 ms at a time, and the phone gives up on some of its packets: measured 30 lost in
+// 8 scans with the factory times, none in 12 with ours. A scan takes as long and finds as much as before.
+// home, active, home + away, passive: milliseconds, the parameters of wl in the order of kScanTimes.
+constexpr const char* kScanTimes[] = {"scan_home_time", "scan_unassoc_time", "scan_home_away_time", "scan_passive_time"};
+constexpr const char* kShortScans = "80 20 45 50";
+constexpr const char* kFactoryScans = "45 40 100 130";
+
+std::string read_scan_times() {
+    std::string out;
+    for (const char* name : kScanTimes) {
+        const int ms = std::atoi(run_output(std::string("timeout 3 wl -i wlan0 ") + name + " 2>/dev/null").c_str());
+        if (ms <= 0) return {};
+        out += (out.empty() ? "" : " ") + std::to_string(ms);
+    }
+    return out;
+}
+
+bool write_scan_times(const std::string& times) {
+    std::istringstream in(times);
+    std::string cmd, ms;
+    for (const char* name : kScanTimes) {
+        in >> ms;
+        cmd += (cmd.empty() ? "" : " && ") + std::string("timeout 3 wl -i wlan0 ") + name + " " + ms;
+    }
+    return run_cmd(cmd) == 0;
+}
 } // namespace
 
 int channel_to_freq_mhz(int channel) {
@@ -388,6 +417,7 @@ bool WifiAp::create(int channel, const std::string& ip_addr, uint16_t airplay_po
     info_.ip_address = ip_addr;
     if (!read_iface_mac(kIfname, info_.bssid)) return fail("it has no address");
     if (!install_ip_and_firewall(kIfname, ip_addr, airplay_port)) return fail("address or firewall refused");
+    shorten_scans();
     LOGI(kTag, "access point ready: if=%s channel %u (asked for %d) ip=%s", kIfname, info_.channel, channel, ip_addr.c_str());
     return true;
 }
@@ -426,7 +456,27 @@ void WifiAp::remove_firewall() {
     firewall_rules_.clear();
 }
 
+void WifiAp::shorten_scans() {
+    const std::string now = read_scan_times();
+    if (now.empty()) {
+        LOGW(kTag, "the chip does not tell its scan times, leaving them");
+        return;
+    }
+    // Ours already: of a run that was killed.
+    factory_scan_times_ = now == kShortScans ? kFactoryScans : now;
+    if (write_scan_times(kShortScans)) LOGI(kTag, "scan times %s -> %s", factory_scan_times_.c_str(), kShortScans);
+    else LOGW(kTag, "the chip refused other scan times");
+}
+
+void WifiAp::restore_scans() {
+    if (factory_scan_times_.empty() && read_scan_times() == kShortScans) factory_scan_times_ = kFactoryScans;
+    if (factory_scan_times_.empty()) return;
+    if (!write_scan_times(factory_scan_times_)) LOGW(kTag, "scan times not restored (is Wi-Fi off?)");
+    factory_scan_times_.clear();
+}
+
 void WifiAp::remove() {
+    restore_scans();
     remove_firewall();
     const uint64_t t = now_ms();
     std::string err;

@@ -73,12 +73,15 @@ private:
     std::vector<std::string> interfaces();
     bool install_ip_and_firewall(const std::string& ifname, const std::string& ip_addr, uint16_t airplay_port);
     void remove_firewall();
+    void shorten_scans();
+    void restore_scans();
 
     void* dl_dbus_ = nullptr;
     struct DbusApi;
     DbusApi* dbus_ = nullptr;
     void* conn_ = nullptr; // DBusConnection*
 
+    std::string factory_scan_times_; // while they are changed
     std::vector<std::string> firewall_rules_; // as installed, without the -A/-D
     std::string error_;
     std::string path_;              // of its interface

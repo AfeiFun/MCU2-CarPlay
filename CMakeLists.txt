@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.18)
-project(tesla_carplay VERSION 0.9.3 LANGUAGES C CXX)
+project(tesla_carplay VERSION 0.9.4 LANGUAGES C CXX)
+set(CARPLAY_VERSION_SUFFIX "-rc.1") # "" for a release; the tag is v<version><suffix>
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
@@ -134,7 +135,7 @@ add_library(carplay_ui STATIC
 )
 target_include_directories(carplay_ui PRIVATE ${FREETYPE_INCLUDE_DIRS})
 target_link_libraries(carplay_ui PUBLIC carplay_core ${FREETYPE_LIBRARIES})
-target_compile_definitions(carplay_ui PRIVATE CARPLAY_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(carplay_ui PRIVATE CARPLAY_VERSION="${PROJECT_VERSION}${CARPLAY_VERSION_SUFFIX}")
 target_compile_options(carplay_ui PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 
 # --- Main carplayd executable ---
@@ -177,7 +178,7 @@ target_link_libraries(carplayd PRIVATE
     Threads::Threads
     m
 )
-target_compile_definitions(carplayd PRIVATE CARPLAY_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(carplayd PRIVATE CARPLAY_VERSION="${PROJECT_VERSION}${CARPLAY_VERSION_SUFFIX}")
 target_compile_options(carplayd PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 
 # --- Ultra-lightweight native X11 placeholder for WebApp.tesla.carplay ---

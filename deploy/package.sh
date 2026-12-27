@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 
 VERSION="$(sed -nE 's/^project\(.* VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)"
 [ -n "$VERSION" ]
+VERSION="$VERSION$(sed -nE 's/^set\(CARPLAY_VERSION_SUFFIX "([^"]*)"\).*/\1/p' CMakeLists.txt)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 P="$WORK/MCU2-CarPlay"

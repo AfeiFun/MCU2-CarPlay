@@ -1,3 +1,4 @@
+#include "airplay/audio_stream.h"
 #include "airplay/hap_crypto.h"
 #include "airplay/hid.h"
 #include "airplay/rtsp.h"
@@ -32,7 +33,9 @@ extern "C" {
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <openssl/sha.h>
+#include <opus/opus.h>
 #include <thread>
+#include <utility>
 
 #define CHECK(cond) do { \
     if (!(cond)) { \
@@ -490,6 +493,122 @@ void test_rtsp_and_hid() {
     std::printf("[PASS] test_rtsp_and_hid\n");
 }
 
+// Every 40th packet is lost, then ten at once: the sound goes on, and the buffer does not shrink.
+void test_audio_mixer_lost_packets() {
+    const auto units = aac_tone(48000, 1000.0, 1500);
+    for (const bool told : {true, false}) {
+        AudioMixer mixer;
+        const AudioFormat fmt = AudioFormat::from_bits(0x800000, 102, "media");
+        mixer.stream_started(102, fmt);
+        std::vector<int16_t> out(960 * 2), left;
+        size_t sent = 0;
+        int lost = 0;
+        bool playing = false;
+        for (int period = 0; period < 1500; ++period) {
+            if (period % 19 == 18) for (; sent < static_cast<size_t>((period + 1) * 960 / 1024); ++sent) {
+                if (sent > 60 && (sent % 40 == 7 || (sent >= 700 && sent < 710))) { ++lost; continue; }
+                mixer.push_payload(102, fmt, units[sent].data(), units[sent].size(), told ? lost : 0);
+                lost = 0;
+            }
+            if (!playing && !(playing = mixer.has_primed_audio())) continue;
+            mixer.render_s16le(out.data(), 960);
+            for (int i = 0; i < 960; ++i) left.push_back(out[i * 2]);
+        }
+        if (!told) { // as it was: the test must be able to fail
+            CHECK(mixer.main_underruns() > 0);
+            continue;
+        }
+        CHECK(mixer.main_underruns() == 0);
+        // Single losses: neither a dip nor a click. 1 kHz at half level moves by 2150 per sample at most.
+        const size_t to = 48000 * 11;
+        CHECK(left.size() > to);
+        int step = 0;
+        double quietest = 1.0;
+        for (size_t i = 48000; i < to; i += 480) {
+            double sum = 0;
+            for (size_t k = i; k < i + 480; ++k) {
+                sum += static_cast<double>(left[k]) * left[k];
+                step = std::max(step, std::abs(left[k] - left[k - 1]));
+            }
+            quietest = std::min(quietest, std::sqrt(sum / 480) / 32768.0);
+        }
+        std::printf("[PASS] test_audio_mixer_lost_packets (quietest 10 ms: %.3f, largest step %d)\n", quietest, step);
+        CHECK(quietest > 0.2);
+        CHECK(step < 5000);
+    }
+    // Calls: the Opus decoder conceals.
+    int err = 0;
+    OpusEncoder* enc = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, &err);
+    CHECK(enc && err == OPUS_OK);
+    AudioMixer mixer;
+    const AudioFormat voice{AudioCodecKind::Opus, 48000, 1, 100, "telephony"};
+    mixer.stream_started(100, voice);
+    std::vector<float> pcm(960);
+    uint8_t packet[1500];
+    std::vector<int16_t> out(960 * 2);
+    for (int n = 0, lost = 0; n < 500; ++n) {
+        for (int i = 0; i < 960; ++i) pcm[static_cast<size_t>(i)] = 0.4f * static_cast<float>(std::sin(2 * M_PI * 300 * (n * 960 + i) / 48000.0));
+        const int len = opus_encode_float(enc, pcm.data(), 960, packet, sizeof(packet));
+        CHECK(len > 0);
+        if (n > 10 && n % 25 == 0) ++lost;
+        else mixer.push_payload(100, voice, packet, static_cast<size_t>(len), std::exchange(lost, 0));
+        if (n >= 4 && n % 25 != 0) mixer.render_s16le(out.data(), 960);
+        else if (n > 25) { // the lost one's share, one packet later
+            mixer.render_s16le(out.data(), 480);
+        }
+    }
+    CHECK(mixer.main_underruns() == 0);
+    opus_encoder_destroy(enc);
+    std::printf("[PASS] test_audio_mixer_lost_packets (Opus)\n");
+}
+
+struct FakeUdp : IUdpSocket {
+    explicit FakeUdp(RecvCb cb) : recv(std::move(cb)) {}
+    bool send_to_now(const Ip6Endpoint&, const uint8_t*, size_t) override { return true; }
+    uint16_t local_port() const override { return 50100; }
+    void close_now() override {}
+    RecvCb recv;
+};
+
+void test_audio_stream_gaps() {
+    struct FakeNet : INetStack {
+        std::vector<std::shared_ptr<FakeUdp>> socks;
+        void post(std::function<void()> fn) override { fn(); }
+        std::shared_ptr<ITcpServer> listen_tcp(uint16_t, ITcpServer::AcceptCb) override { return nullptr; }
+        std::string local_address() const override { return {}; }
+        std::shared_ptr<IUdpSocket> bind_udp(uint16_t, IUdpSocket::RecvCb cb) override {
+            socks.push_back(std::make_shared<FakeUdp>(std::move(cb)));
+            return socks.back();
+        }
+    } net;
+    const Bytes key(32, 7);
+    AudioStream stream(net, key, AudioFormat{AudioCodecKind::Lpcm, 48000, 2, 102, "media"});
+    std::vector<std::pair<int, int>> got; // number, lost before it
+    stream.open(nullptr, [&](const uint8_t* p, size_t, uint32_t, int lost) { got.push_back({p[0], lost}); });
+    const auto send = [&](uint16_t seq, uint8_t number, bool damaged = false) {
+        Bytes packet(12, 0);
+        write_u16_be(packet.data() + 2, seq);
+        const Bytes nonce = hap_nonce_u64(number);
+        Bytes sealed = chacha_seal(key, nonce, &number, 1, packet.data() + 4, 8);
+        if (damaged) sealed[0] ^= 1;
+        append_bytes(packet, sealed);
+        append_bytes(packet, nonce.data() + 4, 8);
+        net.socks[0]->recv(Ip6Endpoint{}, packet.data(), packet.size());
+    };
+    send(65534, 1);
+    send(65535, 2);
+    send(2, 3);          // 0 and 1 lost, over the end of the numbers
+    send(1, 4);          // late: its place is filled
+    send(2, 5);          // twice
+    send(3, 6, true);    // damaged
+    send(4, 7);
+    CHECK((got == std::vector<std::pair<int, int>>{{1, 0}, {2, 0}, {3, 2}, {7, 1}}));
+    got.clear();
+    for (uint8_t i = 0; i < 20; ++i) send(static_cast<uint16_t>(40000 + i), static_cast<uint8_t>(20 + i)); // starts over
+    CHECK(got.size() == 12 && got[0].second == 0 && got.back().second == 0);
+    std::printf("[PASS] test_audio_stream_gaps\n");
+}
+
 void test_lwip_ipv6_stack() {
     LwipStack stack;
     int tx_frames = 0;
@@ -528,6 +647,8 @@ int main() {
     test_audio_mixer_drift_and_priming();
     test_audio_mixer_aac_over_wifi();
     test_audio_mixer_wifi_restart();
+    test_audio_mixer_lost_packets();
+    test_audio_stream_gaps();
     test_rtsp_and_hid();
     test_lwip_ipv6_stack();
     std::printf("ALL PROTOCOL UNIT TESTS PASSED!\n");

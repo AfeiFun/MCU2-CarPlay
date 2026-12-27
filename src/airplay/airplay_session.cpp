@@ -559,9 +559,9 @@ RtspResponse AirPlayServer::handle_setup(const RtspRequest& req) {
                             }
                             if (cbs_.on_audio_started) cbs_.on_audio_started(stype, fmt);
                         },
-                        [this, stype, fmt](const uint8_t* payload, size_t len, uint32_t) {
+                        [this, stype, fmt](const uint8_t* payload, size_t len, uint32_t, int lost) {
                             last_rx_ms_ = now_ms();
-                            if (cbs_.on_audio_payload) cbs_.on_audio_payload(stype, fmt, payload, len);
+                            if (cbs_.on_audio_payload) cbs_.on_audio_payload(stype, fmt, payload, len, lost);
                         });
                     if (dport > 0 && cport > 0) {
                         audio_streams_[stype] = std::move(as);

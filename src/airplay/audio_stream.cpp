@@ -3,6 +3,7 @@
 #include "common/log.h"
 
 #include <cstring>
+#include <utility>
 
 namespace carplay {
 
@@ -11,6 +12,8 @@ constexpr const char* kTag = "audio-rx";
 constexpr size_t kRtpHdrLen = 12;
 constexpr size_t kTagLen = 16;
 constexpr size_t kNonceLen = 8;
+constexpr int kMaxLatePackets = 8;           // more in a row: the phone counts from another number now
+constexpr uint64_t kLostLogIntervalMs = 10000;
 } // namespace
 
 AudioFormat AudioFormat::from_bits(uint64_t bits, int stream_type, const std::string& audio_type) {
@@ -63,6 +66,10 @@ std::pair<uint16_t, uint16_t> AudioStream::open(StartedCb on_started, PayloadCb 
     rx_ok_ = 0;
     rx_err_ = 0;
     rx_lost_ = 0;
+    missing_ = 0;
+    late_ = 0;
+    logged_lost_ = 0;
+    last_lost_log_ms_ = 0;
 
     data_sock_ = stack_.bind_udp(0, [this](const Ip6Endpoint& from, const uint8_t* data, size_t len) {
         on_data_udp(from, data, len);
@@ -96,11 +103,24 @@ void AudioStream::on_data_udp(const Ip6Endpoint&, const uint8_t* wire, size_t le
     uint32_t sample = read_u32_be(wire + 4);
     const uint16_t seq = read_u16_be(wire + 2);
     const uint16_t gap = static_cast<uint16_t>(seq - next_seq_);
-    if (rx_ok_ > 0 && gap < 0x8000) rx_lost_ += gap;
-    if (rx_ok_ == 0 || gap < 0x8000) next_seq_ = static_cast<uint16_t>(seq + 1);
+    if (rx_ok_ == 0) {
+        next_seq_ = static_cast<uint16_t>(seq + 1);
+    } else if (gap < 0x8000) {
+        rx_lost_ += gap;
+        missing_ += gap;
+        late_ = 0;
+        next_seq_ = static_cast<uint16_t>(seq + 1);
+    } else if (++late_ <= kMaxLatePackets) {
+        return; // a duplicate, or its place has been filled already
+    } else {
+        late_ = 0;
+        missing_ = 0;
+        next_seq_ = static_cast<uint16_t>(seq + 1);
+    }
 
     auto plain = chacha_open(key_, nonce, wire + kRtpHdrLen, sealed_len, aad, 8);
     if (!plain) {
+        if (rx_ok_ > 0) ++missing_;
         if (++rx_err_ == 1) {
             LOGW(kTag, "audio type=%d decrypt failed len=%zu", fmt_.stream_type, len);
         }
@@ -112,11 +132,19 @@ void AudioStream::on_data_udp(const Ip6Endpoint&, const uint8_t* wire, size_t le
              static_cast<unsigned long long>(rx_ok_), plain->size(),
              fmt_.sample_rate, fmt_.channels);
     }
+    if (rx_lost_ > logged_lost_ && now_ms() - last_lost_log_ms_ >= kLostLogIntervalMs) {
+        LOGI(kTag, "audio type=%d: %llu packets lost (%llu of %llu so far)", fmt_.stream_type,
+             static_cast<unsigned long long>(rx_lost_ - logged_lost_), static_cast<unsigned long long>(rx_lost_),
+             static_cast<unsigned long long>(rx_lost_ + rx_ok_));
+        logged_lost_ = rx_lost_;
+        last_lost_log_ms_ = now_ms();
+    }
     if (!started_) {
         started_ = true;
         if (on_started_) on_started_(sample);
     }
-    if (on_payload_) on_payload_(plain->data(), plain->size(), sample);
+    const int lost = std::exchange(missing_, 0);
+    if (on_payload_) on_payload_(plain->data(), plain->size(), sample, lost);
 }
 
 // --- MicPacketizer ---

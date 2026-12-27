@@ -39,7 +39,8 @@ struct MicUplinkConfig {
 class AudioStream {
 public:
     using StartedCb = std::function<void(uint32_t first_sample)>;
-    using PayloadCb = std::function<void(const uint8_t* payload, size_t len, uint32_t rtp_ts)>;
+    // `lost`: packets missing right before this one
+    using PayloadCb = std::function<void(const uint8_t* payload, size_t len, uint32_t rtp_ts, int lost)>;
 
     AudioStream(INetStack& stack, Bytes key32, AudioFormat fmt);
     ~AudioStream();
@@ -65,6 +66,10 @@ private:
     uint64_t rx_err_ = 0;
     uint64_t rx_lost_ = 0; // gaps in the sequence numbers
     uint16_t next_seq_ = 0;
+    int missing_ = 0;      // lost or damaged since the last good packet
+    int late_ = 0;         // in a row, behind next_seq_
+    uint64_t logged_lost_ = 0;
+    uint64_t last_lost_log_ms_ = 0;
 };
 
 // Microphone uplink packetizer (seals PCM BE or Opus into AirPlay RTP + ChaCha20-Poly1305)

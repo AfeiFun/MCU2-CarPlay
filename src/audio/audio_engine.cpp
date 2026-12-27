@@ -73,8 +73,8 @@ void AudioEngine::on_audio_started(int stream_type, const AudioFormat& fmt) {
 }
 
 void AudioEngine::on_audio_payload(int stream_type, const AudioFormat& fmt,
-                                   const uint8_t* data, size_t len) {
-    mixer_.push_payload(stream_type, fmt, data, len);
+                                   const uint8_t* data, size_t len, int lost) {
+    mixer_.push_payload(stream_type, fmt, data, len, lost);
 }
 
 void AudioEngine::on_audio_stopped(int stream_type) {

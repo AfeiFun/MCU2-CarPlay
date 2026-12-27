@@ -25,7 +25,9 @@ public:
     ~AudioMixer();
 
     void stream_started(int stream_type, const AudioFormat& fmt);
-    void push_payload(int stream_type, const AudioFormat& fmt, const uint8_t* data, size_t len);
+    // `lost` packets are missing right before this one. Their time is filled with a continuation of the sound:
+    // without that, every loss shortens what is buffered until the music stops to buffer anew.
+    void push_payload(int stream_type, const AudioFormat& fmt, const uint8_t* data, size_t len, int lost = 0);
     void stream_stopped(int stream_type);
     void clear_all();
 
@@ -62,10 +64,13 @@ private:
         int fade_in_rem = 0;        // 2ms smooth fade-in after prime/re-prime
         int fade_out_rem = 0;       // 2ms smooth fade-out on underrun (no click/pop)
         uint64_t underruns = 0;
+        std::vector<float> tail;    // the last decoded sound, before resampling
+        size_t packet_frames = 0;   // of the last packet
     };
 
     static void open_decoder(ChannelState& ch, const AudioFormat& fmt);
     static void configure_thresholds(ChannelState& ch, int stream_type, const AudioFormat& fmt);
+    void push_decoded_locked(ChannelState& ch, std::vector<float>& pcm, int rate, int channels, int lost);
     void push_interleaved_48k_locked(ChannelState& ch, const float* src, size_t src_frames,
                                      int src_rate, int src_ch);
 

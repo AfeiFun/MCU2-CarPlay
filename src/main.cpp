@@ -25,8 +25,11 @@
 #include <atomic>
 #include <cmath>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -43,6 +46,48 @@ std::atomic<bool> g_stop{false};
 void on_signal(int sig) {
     (void)sig;
     g_stop.store(true);
+}
+
+bool replace_json_bool(std::string& text, const char* key, bool value) {
+    const std::string quoted = std::string("\"") + key + "\"";
+    const size_t pos = text.find(quoted);
+    if (pos == std::string::npos) return false;
+    const size_t colon = text.find(':', pos + quoted.size());
+    if (colon == std::string::npos) return false;
+    const size_t at = text.find_first_not_of(" \t\r\n", colon + 1);
+    if (at == std::string::npos) return false;
+    if (text.compare(at, 4, "true") == 0) {
+        text.replace(at, 4, value ? "true" : "false");
+        return true;
+    }
+    if (text.compare(at, 5, "false") == 0) {
+        text.replace(at, 5, value ? "true" : "false");
+        return true;
+    }
+    return false;
+}
+
+// Keep Tesla's default-open mode in sync with the saved user preference, so launching
+// CarPlay never flashes fullscreen -> card (or card -> fullscreen) before settling.
+void set_webapp_default_maximized(const std::string& path, bool fullscreen) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return;
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    if (!replace_json_bool(text, "appWindowDefaultOpensToMaximized", fullscreen)) return;
+    const std::string tmp = path + ".layout.tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) return;
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        if (!out) {
+            out.close();
+            ::unlink(tmp.c_str());
+            return;
+        }
+    }
+    ::chmod(tmp.c_str(), 0644);
+    if (::rename(tmp.c_str(), path.c_str()) != 0) ::unlink(tmp.c_str());
 }
 
 void print_usage(const char* argv0) {
@@ -157,6 +202,16 @@ int main(int argc, char** argv) {
         LOGI(kTag, "display mode request: fullscreen=%d (dbus rc=%d)", fullscreen ? 1 : 0, rc);
     };
 
+    // Keep the app manifest's default-open mode in sync with the saved layout, both in the
+    // persistent package and in the currently mounted runtime copy.
+    const size_t state_slash = state_dir.find_last_of('/');
+    const std::string app_base = state_slash == std::string::npos ? std::string(".") : state_dir.substr(0, state_slash);
+    auto sync_webapp_layout_default = [&](bool fullscreen) {
+        set_webapp_default_maximized(app_base + "/webapp/tesla.carplay/webapp.json", fullscreen);
+        set_webapp_default_maximized("/run/thirdparty/carplay/web-apps/tesla.carplay/webapp.json", fullscreen);
+    };
+    sync_webapp_layout_default(settings.fullscreen);
+
     LOGI(kTag, "carplayd " CARPLAY_VERSION);
     LOGI(kTag, "Starting carplayd (audio=%s wireless=%d size=%d fps=%d hevc=%d fullscreen=%d bg_render=%d media_panel=%d mic=%d panel=%d headless=%d)",
          audio_mode == AudioMode::Media1 ? "media1" : "media0",
@@ -237,7 +292,10 @@ int main(int argc, char** argv) {
             if (renderer) renderer->set_bg_render(s.bg_render);
             if (media_panel) media_panel->set_enabled(s.media_panel);
             arbiter.set_wireless_enabled(s.connection == ConnectionMode::PreferWired);
-            if (layout_changed) apply_window_layout(s.fullscreen);
+            if (layout_changed) {
+                apply_window_layout(s.fullscreen);
+                sync_webapp_layout_default(s.fullscreen);
+            }
             LOGI(kTag, "settings saved: wireless=%d size=%d fps=%d hevc=%d fullscreen=%d bg_render=%d media_panel=%d (reconnect=%d layout_changed=%d)",
                  s.connection == ConnectionMode::PreferWired ? 1 : 0,
                  s.size_level, s.fps, s.hevc ? 1 : 0, s.fullscreen ? 1 : 0,

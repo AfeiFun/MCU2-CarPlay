@@ -236,9 +236,12 @@ bool AppUi::wants_touch() const {
 
 bool AppUi::on_note(const HidTouchContact& c) const {
     std::lock_guard<std::mutex> lk(mu_);
-    if (note_rect_.w <= 0 || win_w_ <= 0) return false;
+    if (win_w_ <= 0) return false;
     const PixelSize va = view_area_size(view_area_for_window(win_w_, win_h_));
-    return note_rect_.contains(c.x * static_cast<float>(win_w_) / va.w, c.y * static_cast<float>(win_h_) / va.h);
+    const float x = c.x * static_cast<float>(win_w_) / va.w;
+    const float y = c.y * static_cast<float>(win_h_) / va.h;
+    if (note_rect_.w > 0 && note_rect_.contains(x, y)) return true;
+    return quick_rect_.w > 0 && quick_rect_.contains(x, y);
 }
 
 bool AppUi::has_alert(uint64_t now) const {
@@ -299,8 +302,10 @@ std::string AppUi::hint_locked(uint64_t now) const {
 const AppUi::HitBox* AppUi::find_hit_locked(float x, float y) const {
     static const HitBox kOutside{{}, Hit::Done, 1, false};
     static const HitBox kNote{{}, Hit::CloseNote, 0, false};
+    static const HitBox kQuickCard{{}, Hit::QuickCard, 0, false};
     if (!panel_open_) {
         if (note_rect_.w > 0 && note_rect_.contains(x, y)) return &kNote;
+        if (quick_rect_.w > 0 && quick_rect_.contains(x, y)) return &kQuickCard;
         if (page_visible_) for (const auto& h : page_hits_) if (h.rect.contains(x, y)) return &h;
         return nullptr;
     }
@@ -387,6 +392,18 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
                 break;
             case Hit::Done: close_locked(); break;
             case Hit::CloseNote: slow_wifi_closed_ = slow_wifi_; break;
+            case Hit::QuickCard:
+                if (now < quick_until_) {
+                    if (saved_.fullscreen) {
+                        apply_settings = saved_;
+                        apply_settings.fullscreen = false;
+                        todo = Todo::Apply;
+                    }
+                } else {
+                    // Hidden shortcut: the first tap on its bottom-right corner reveals it.
+                    quick_until_ = now + 4000;
+                }
+                break;
             case Hit::Connection:
                 draft_.connection = index == 1 ? ConnectionMode::PreferWired : ConnectionMode::WiredOnly;
                 break;
@@ -568,6 +585,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     PageView page;
     PanelView panel;
     bool panel_open = false;
+    bool quick_visible = false;
     std::string alert;
     bool note = false;
     RectF pressed_button;
@@ -584,6 +602,12 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
             }
         }
         panel_open = panel_open_;
+        const bool full_video = has_video && !panel_open && win_w >= 1800 && win_h >= 1160;
+        if (full_video != quick_full_video_) {
+            quick_full_video_ = full_video;
+            if (full_video) quick_until_ = now + 4000; // briefly introduce the shortcut on entering fullscreen
+        }
+        quick_visible = full_video && now < quick_until_;
         page.w = win_w;
         page.h = win_h;
         page.page = current_page_locked(now);
@@ -629,6 +653,43 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     {
         std::lock_guard<std::mutex> lk(mu_);
         note_rect_ = note ? out.alert_rect : RectF{};
+    }
+
+    // While CarPlay is playing fullscreen, a small pill near the bottom-right switches
+    // the saved mode back to the card. It auto-hides after 4s; tapping the same corner
+    // reveals it again without affecting the CarPlay picture.
+    const bool full_video = has_video && !panel_open && win_w >= 1800 && win_h >= 1160;
+    RectF quick_rect{};
+    if (full_video) {
+        constexpr int bw = 156, bh = 62;
+        const int right = win_w - 28;
+        const int bottom = win_h - 100 - 22; // stay above Tesla's bottom controls bar
+        quick_rect = {static_cast<float>(right - bw), static_cast<float>(bottom - bh),
+                      static_cast<float>(bw), static_cast<float>(bh)};
+        if (!quick_drawn_ || quick_canvas_w_ != bw || quick_canvas_h_ != bh) {
+            quick_canvas_.resize(bw, bh);
+            Canvas& c = quick_canvas_;
+            c.reset_clip();
+            c.clear();
+            c.round_rect({0, 0, static_cast<float>(bw), static_cast<float>(bh)}, bh / 2.0f, kPanel.alpha(0.88f));
+            c.round_rect_stroke({1, 1, bw - 2.0f, bh - 2.0f}, (bh - 2.0f) / 2.0f, 1.5f, kText.alpha(0.26f));
+            // Two overlapping rounded cards as the shortcut icon.
+            c.round_rect_stroke({20, 17, 30, 22}, 5, 2.2f, kText.alpha(0.90f));
+            c.round_rect({28, 23, 30, 22}, 5, kAccent);
+            c.text(font_, "卡片", 70, 39, 23, kText, true);
+            quick_drawn_ = true;
+            quick_canvas_w_ = bw;
+            quick_canvas_h_ = bh;
+            out.quick_changed = true;
+        }
+        if (quick_visible) {
+            out.quick = &quick_canvas_;
+            out.quick_rect = quick_rect;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        quick_rect_ = quick_rect;
     }
 
     if (!has_video) {

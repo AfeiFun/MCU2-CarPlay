@@ -246,7 +246,10 @@ bool AppUi::on_note(const HidTouchContact& c) const {
 
 bool AppUi::has_alert(uint64_t now) const {
     std::lock_guard<std::mutex> lk(mu_);
-    return (!alert_.empty() && now < alert_until_) || shows_note_locked(now);
+    if ((!alert_.empty() && now < alert_until_) || shows_note_locked(now)) return true;
+    // Keep the render loop responsive around the fullscreen shortcut's reveal/hide
+    // transitions, even when a finger tap did not produce a new CarPlay video frame.
+    return quick_full_video_ && (quick_visible_ || now < quick_until_ + 250);
 }
 
 AppUi::Page AppUi::current_page_locked(uint64_t now) const {
@@ -662,7 +665,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     RectF quick_rect{};
     if (full_video) {
         constexpr int bw = 132, bh = 60;
-        const int right = win_w - 28;
+        const int right = win_w - 100; // shifted left toward the reachable center of the cabin
         const int bottom = win_h - 16; // same horizontal band as the CarPlay dock, right-aligned
         quick_rect = {static_cast<float>(right - bw), static_cast<float>(bottom - bh),
                       static_cast<float>(bw), static_cast<float>(bh)};
@@ -690,6 +693,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     {
         std::lock_guard<std::mutex> lk(mu_);
         quick_rect_ = quick_rect;
+        quick_visible_ = quick_visible;
     }
 
     if (!has_video) {

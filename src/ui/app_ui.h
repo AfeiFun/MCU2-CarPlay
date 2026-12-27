@@ -267,6 +267,7 @@ private:
     RectF quick_rect_; // window pixels; w = 0: not shown
     uint64_t quick_until_ = 0; // shortcut is visible until this time; hidden area still reveals it
     bool quick_full_video_ = false;
+    bool quick_visible_ = false;
     float panel_pos_ = 0; // 0 closed .. 1 open
     uint64_t last_prepare_ = 0;
     int seen_w_ = 0, seen_h_ = 0;

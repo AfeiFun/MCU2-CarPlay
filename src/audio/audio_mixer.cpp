@@ -194,6 +194,7 @@ void AudioMixer::stream_started(int stream_type, const AudioFormat& fmt) {
     ch.fade_in_rem = kFadeFrames;
     ch.fade_out_rem = 0;
     ch.underruns = 0;
+    ch.overflows = 0;
     ch.tail.clear();
     ch.packet_frames = 0;
     if (stream_type != 101) last_logged_underruns_ = 0;
@@ -289,12 +290,24 @@ void AudioMixer::push_interleaved_48k_locked(ChannelState& ch, const float* src,
         ch.resamp_pos = pos - static_cast<double>(src_frames);
     }
 
-    // Drop oldest if buffer exceeds max_frames to keep latency bounded
-    const size_t max_samples = ch.max_frames * 2;
-    while (ch.fifo.size() > max_samples) {
-        ch.fifo.pop_front();
-        ch.fifo.pop_front();
+    // More than max_frames: go back to half of it in one step, to keep the latency bounded. Dropping only
+    // what is too much would cut the sound again with every packet that follows: a constant loud crackle.
+    if (ch.fifo.size() > ch.max_frames * 2) {
+        const size_t drop = (ch.fifo.size() / 2 - ch.max_frames / 2) * 2;
+        ch.fifo.erase(ch.fifo.begin(), ch.fifo.begin() + static_cast<std::ptrdiff_t>(drop));
+        ch.fade_in_rem = kFadeFrames;
+        ch.avg_fill_frames = static_cast<double>(ch.fifo.size() / 2);
+        ++ch.overflows;
+        LOGW(kTag, "jitter buffer full (type=%d): skipped %zu ms (#%llu)", ch.fmt.stream_type, drop / 2 * 1000 / kOutRate,
+             static_cast<unsigned long long>(ch.overflows));
     }
+}
+
+uint64_t AudioMixer::overflows() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    uint64_t total = 0;
+    for (const auto& kv : channels_) total += kv.second.overflows;
+    return total;
 }
 
 void AudioMixer::push_decoded_locked(ChannelState& ch, std::vector<float>& pcm, int rate, int channels, int lost) {

@@ -1,6 +1,7 @@
 #include "apple/qt_mirror_protocol.h"
 #include "common/log.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -415,18 +416,40 @@ bool parse_audio_fdsc(const uint8_t* data, size_t len, QtAudioConfig& out_cfg) {
     return is_sound && got_asbd;
 }
 
-double calculate_skew(const QtMirrorProtocol::CMTime& s1, const QtMirrorProtocol::CMTime& e1,
-                      const QtMirrorProtocol::CMTime& s2, const QtMirrorProtocol::CMTime& e2) {
-    if (e1.value <= s1.value || e2.value <= s2.value || s1.timescale == 0 || s2.timescale == 0) {
-        return static_cast<double>(s2.timescale > 0 ? s2.timescale : 48000);
+} // namespace
+
+void QtSkewMeter::add(double sound_s, double local_s) {
+    double delay = local_s - sound_s;
+    if (started_ && std::fabs(delay - base_delay_ - last_delay_) > kBreakS) reset();
+    if (!started_) {
+        started_ = true;
+        base_delay_ = delay;
+        window_start_ = window_min_at_ = local_s;
+        window_min_ = 0;
     }
-    const double d1 = static_cast<double>(e1.value - s1.value);
-    const double d2 = static_cast<double>(e2.value - s2.value);
-    const double scaled_d1 = d1 * (static_cast<double>(s2.timescale) / static_cast<double>(s1.timescale));
-    return static_cast<double>(s2.timescale) * scaled_d1 / d2;
+    delay -= base_delay_;
+    last_delay_ = delay;
+    if (local_s - window_start_ >= kWindowS) {
+        if (!have_first_) {
+            have_first_ = true;
+            first_min_ = window_min_;
+            first_at_ = window_min_at_;
+        }
+        last_min_ = window_min_;
+        last_at_ = window_min_at_;
+        window_start_ = window_min_at_ = local_s;
+        window_min_ = delay;
+    } else if (delay < window_min_) {
+        window_min_ = delay;
+        window_min_at_ = local_s;
+    }
 }
 
-} // namespace
+double QtSkewMeter::rate() const {
+    const double span = last_at_ - first_at_;
+    if (!have_first_ || span < kMinSpanS) return 48000.0;
+    return 48000.0 * (1.0 + std::clamp((last_min_ - first_min_) / span, -kMaxOff, kMaxOff));
+}
 
 QtMirrorProtocol::QtMirrorProtocol(QtMirrorCallbacks cbs, uint32_t display_width, uint32_t display_height)
     : cbs_(std::move(cbs)), display_width_(display_width), display_height_(display_height) {}
@@ -437,7 +460,9 @@ void QtMirrorProtocol::reset() {
     device_audio_clock_ref_ = 0;
     need_clock_ref_ = 0;
     need_packet_.clear();
-    first_audio_time_taken_ = false;
+    skew_.reset();
+    next_audio_value_ = 0;
+    last_skew_ = 0;
     video_width_ = 0;
     video_height_ = 0;
     last_avcc_.clear();
@@ -564,15 +589,16 @@ bool QtMirrorProtocol::handle_sync(const uint8_t* data, size_t len) {
         }
 
         case kSyncSkew: {
-            const double skew = first_audio_time_taken_
-                ? calculate_skew(start_local_audio_, last_local_audio_, start_dev_audio_, last_dev_audio_)
-                : 48000.0;
+            const double skew = skew_.rate();
+            if (std::fabs(skew - last_skew_) > 5.0) LOGI(kTag, "sound clock %.1f Hz", skew);
+            last_skew_ = skew;
             send(build_skew_reply(corr_id, skew));
             return true;
         }
 
         case kSyncStop:
             LOGI(kTag, "SYNC STOP received");
+            skew_.reset();
             send(build_zero_reply24(corr_id));
             return true;
 
@@ -702,16 +728,16 @@ bool QtMirrorProtocol::handle_asyn(const uint8_t* data, size_t len) {
             if (parse_audio_sbuf(body, body_len, opts, acfg, has_fdsc, sdat, sdat_len)) {
                 if (audio_clock_start_ns_ == 0) audio_clock_start_ns_ = monotonic_ns();
                 const CMTime local_t = clock_now(audio_clock_start_ns_);
-                if (!first_audio_time_taken_ && opts.timescale > 0) {
-                    start_dev_audio_ = opts;
-                    start_local_audio_ = local_t;
-                    last_dev_audio_ = opts;
-                    last_local_audio_ = local_t;
-                    first_audio_time_taken_ = true;
-                } else if (opts.timescale > 0) {
-                    last_dev_audio_ = opts;
-                    last_local_audio_ = local_t;
+                if (opts.timescale > 0) {
+                    if (audio_frames_ > 0 && opts.value != next_audio_value_) {
+                        LOGI(kTag, "sound jumps by %lld samples after packet %llu",
+                             static_cast<long long>(opts.value - next_audio_value_),
+                             static_cast<unsigned long long>(audio_frames_));
+                    }
+                    skew_.add(static_cast<double>(opts.value) / opts.timescale,
+                              static_cast<double>(local_t.value) / local_t.timescale);
                 }
+                next_audio_value_ = opts.value + sdat_len / 4;
                 if (has_fdsc && cbs_.on_audio_config) {
                     cbs_.on_audio_config(acfg);
                 }

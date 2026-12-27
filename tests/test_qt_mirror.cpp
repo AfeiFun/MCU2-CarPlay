@@ -3,6 +3,7 @@
 #include "tesla/vehicle_state.h"
 #include "usb/qt_mirror_client.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -230,6 +231,55 @@ void test_vehicle_state_and_audio_le() {
     std::printf("[PASS] vehicle_state_and_audio_le\n");
 }
 
+void test_skew_and_overflow() {
+    // `rate` samples per second arrive with up to 8 ms of jitter; returns the local time at the end.
+    const auto feed = [](QtSkewMeter& m, double seconds, double rate, double& sound, double local) {
+        const double end = local + seconds;
+        for (int i = 0; local < end; ++i) {
+            m.add(sound / 48000.0, local + (i * 7 % 9) * 0.001);
+            sound += 1024;
+            local += 1024 / rate;
+        }
+        return local;
+    };
+    QtSkewMeter m;
+    double sound = 0;
+    double t = feed(m, 3, 48000, sound, 5);
+    CHECK(m.rate() == 48000.0); // too early to tell
+    t = feed(m, 40, 48000, sound, t);
+    CHECK(std::fabs(m.rate() - 48000) < 10);
+    t = feed(m, 30, 48000, sound, t + 11.6); // the phone was paused
+    CHECK(std::fabs(m.rate() - 48000) < 10);
+    QtSkewMeter slow;
+    sound = 0;
+    feed(slow, 60, 47976, sound, 0);
+    CHECK(slow.rate() > 48010 && slow.rate() < 48040);
+    QtSkewMeter wild;
+    sound = 0;
+    feed(wild, 60, 47000, sound, 0);
+    CHECK(wild.rate() <= 48096.1);
+
+    // Sound that keeps coming too fast is cut rarely, not with every packet.
+    AudioMixer mixer;
+    AudioFormat fmt;
+    fmt.codec = AudioCodecKind::Lpcm;
+    fmt.sample_rate = 48000;
+    fmt.channels = 2;
+    fmt.stream_type = 100;
+    fmt.audio_type = "media";
+    fmt.lpcm_le = true;
+    mixer.stream_started(100, fmt);
+    const Bytes pcm(1024 * 4, 0);
+    std::vector<int16_t> out(960 * 2);
+    for (int i = 0; i < 1000; ++i) {
+        mixer.push_payload(100, fmt, pcm.data(), pcm.size(), 0);
+        mixer.render_s16le(out.data(), 960);
+    }
+    CHECK(mixer.overflows() >= 1 && mixer.overflows() < 8);
+    CHECK(mixer.max_buffered_frames() <= 24000);
+    std::printf("[PASS] skew_and_overflow\n");
+}
+
 void test_real_fixtures(const std::string& dir) {
     std::vector<Bytes> sent;
     uint32_t vw = 0, vh = 0;
@@ -278,6 +328,7 @@ int main(int argc, char** argv) {
     test_descriptor_parser();
     test_handshake_and_sbuf();
     test_vehicle_state_and_audio_le();
+    test_skew_and_overflow();
     if (argc >= 3 && std::strcmp(argv[1], "--fixtures") == 0) {
         test_real_fixtures(argv[2]);
     }

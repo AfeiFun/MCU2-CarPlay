@@ -27,6 +27,25 @@ struct QtMirrorCallbacks {
     std::function<void(const uint8_t* data, size_t len)> on_audio_frame;
 };
 
+// The rate the phone asks for with SKEW: how fast its sound arrives, measured with our clock.
+// The phone corrects its sound by it, so a wrong value makes it send too much or too little.
+// Transport jitter only ever adds delay, so only the smallest delay in each window counts, and a
+// pause (the time goes on, the sound does not) starts over instead of being taken for a slow clock.
+class QtSkewMeter {
+public:
+    void add(double sound_s, double local_s);
+    double rate() const;
+    void reset() { *this = QtSkewMeter{}; }
+
+private:
+    static constexpr double kWindowS = 2.0, kMinSpanS = 6.0, kMaxOff = 0.002, kBreakS = 0.25;
+    bool started_ = false;
+    double base_delay_ = 0, last_delay_ = 0;
+    double window_start_ = 0, window_min_ = 0, window_min_at_ = 0;
+    bool have_first_ = false;
+    double first_min_ = 0, first_at_ = 0, last_min_ = 0, last_at_ = 0;
+};
+
 // Pure protocol state machine for Apple USB QuickTime / Valeria screen mirroring
 // (USB Vendor Interface Class 0xFF, SubClass 0x2A).
 // Receives length-stripped payloads (starting with PING/SYNC/ASYN magic) and emits
@@ -84,11 +103,9 @@ private:
     uint64_t need_clock_ref_ = 0;
     Bytes need_packet_;
 
-    bool first_audio_time_taken_ = false;
-    CMTime start_dev_audio_{};
-    CMTime start_local_audio_{};
-    CMTime last_dev_audio_{};
-    CMTime last_local_audio_{};
+    QtSkewMeter skew_;
+    uint64_t next_audio_value_ = 0;
+    double last_skew_ = 0;
 
     uint32_t video_width_ = 0;
     uint32_t video_height_ = 0;

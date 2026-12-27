@@ -20,7 +20,7 @@ int main(int argc, char** argv) {
 
     int seconds = 10;
     std::string pairings = "/home/thirdparty/carplay/state/pairings";
-    std::string dump_path;
+    std::string dump_path, pcm_path;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--seconds" && i + 1 < argc) {
@@ -29,10 +29,12 @@ int main(int argc, char** argv) {
             pairings = argv[++i];
         } else if (arg == "--dump" && i + 1 < argc) {
             dump_path = argv[++i]; // avcC, then length-prefixed access units
+        } else if (arg == "--pcm" && i + 1 < argc) {
+            pcm_path = argv[++i]; // raw sound as the phone sends it
         } else if (arg == "--debug") {
             set_log_level(LogLevel::Debug);
         } else if (arg == "--help" || arg == "-h") {
-            std::printf("Usage: %s [--seconds N] [--pairings DIR] [--dump FILE] [--debug]\n", argv[0]);
+            std::printf("Usage: %s [--seconds N] [--pairings DIR] [--dump FILE] [--pcm FILE] [--debug]\n", argv[0]);
             return 0;
         }
     }
@@ -47,6 +49,8 @@ int main(int argc, char** argv) {
     client.set_pairings_dir(pairings);
     std::unique_ptr<std::FILE, int (*)(std::FILE*)> dump(
         dump_path.empty() ? nullptr : std::fopen(dump_path.c_str(), "wb"), &std::fclose);
+    std::unique_ptr<std::FILE, int (*)(std::FILE*)> pcm(
+        pcm_path.empty() ? nullptr : std::fopen(pcm_path.c_str(), "wb"), &std::fclose);
     QtMirrorClientCallbacks cbs;
     cbs.on_state = [](const std::string& st) {
         std::printf("[qt-probe] state -> %s\n", st.c_str());
@@ -80,7 +84,8 @@ int main(int argc, char** argv) {
                     cfg.sample_rate, cfg.channels, cfg.bits_per_channel);
         std::fflush(stdout);
     };
-    cbs.on_audio_frame = [&](const uint8_t*, size_t len) {
+    cbs.on_audio_frame = [&](const uint8_t* data, size_t len) {
+        if (pcm) std::fwrite(data, 1, len, pcm.get());
         aframes.fetch_add(1);
         abytes.fetch_add(len);
     };

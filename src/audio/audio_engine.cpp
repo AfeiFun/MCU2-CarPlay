@@ -130,6 +130,7 @@ void AudioEngine::playback_loop() {
     uint64_t idle_since_ms = 0;
     uint64_t last_bridge_check_ms = 0;
     uint64_t next_wake_ns = 0;
+    uint64_t xruns = 0, last_xrun_log_ms = 0;
     bool needs_prefill = true;
     bool bridge_up = (mode_ == AudioMode::Media1) && is_media1bridge_running();
 
@@ -200,6 +201,12 @@ void AudioEngine::playback_loop() {
         snd_pcm_sframes_t written = snd_pcm_writei(pcm, buf.data(), kPeriodFrames);
         if (written < 0) {
             int err = static_cast<int>(written);
+            ++xruns;
+            if (now_ms() - last_xrun_log_ms >= 5000) {
+                last_xrun_log_ms = now_ms();
+                LOGW(kTag, "ALSA %s: playback ran dry (total=%llu)", snd_strerror(err),
+                     static_cast<unsigned long long>(xruns));
+            }
             written = snd_pcm_recover(pcm, err, 1);
             if (written < 0) {
                 LOGW(kTag, "ALSA write error (%s), reopening %s",

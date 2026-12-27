@@ -38,6 +38,7 @@ public:
     bool has_primed_audio() const;
     size_t max_buffered_frames() const;
     uint64_t main_underruns() const;
+    uint64_t overflows() const;
 
 private:
     struct ChannelState {
@@ -64,6 +65,7 @@ private:
         int fade_in_rem = 0;        // 2ms smooth fade-in after prime/re-prime
         int fade_out_rem = 0;       // 2ms smooth fade-out on underrun (no click/pop)
         uint64_t underruns = 0;
+        uint64_t overflows = 0;
         std::vector<float> tail;    // the last decoded sound, before resampling
         size_t packet_frames = 0;   // of the last packet
     };

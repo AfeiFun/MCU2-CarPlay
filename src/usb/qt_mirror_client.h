@@ -25,7 +25,7 @@ struct QtUsbLayout {
 };
 
 struct QtMirrorClientCallbacks {
-    std::function<void(const std::string& state)> on_state; // "waiting" | "connecting" | "trust" | "streaming" | "stopped"
+    std::function<void(const std::string& state)> on_state; // "waiting" | "connecting" | "trust" | "streaming" | "unplugged" | "stopped"
     std::function<void(uint32_t width, uint32_t height, const Bytes& avcc)> on_video_config;
     std::function<void(const uint8_t* data, size_t len)> on_video_frame;
     std::function<void(const QtAudioConfig& cfg)> on_audio_config;

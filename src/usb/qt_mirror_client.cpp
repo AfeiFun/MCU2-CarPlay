@@ -372,9 +372,16 @@ void QtMirrorClient::stop() {
 
 void QtMirrorClient::run_loop(uint32_t display_w, uint32_t display_h) {
     notify_state("waiting");
+    uint64_t unplugged_since = 0; // the phone went away while its picture was shown
     while (!stop_.load(std::memory_order_acquire)) {
         std::string dev_name;
         if (!find_iphone_sysfs(dev_name)) {
+            // A loose cable comes back at once; longer than that, the user has taken the phone.
+            if (unplugged_since && now_ms() - unplugged_since >= 3000) {
+                unplugged_since = 0;
+                LOGI(kTag, "phone unplugged while mirroring");
+                notify_state("unplugged");
+            }
             struct pollfd pfd {wake_fd_, POLLIN, 0};
             ::poll(&pfd, 1, 300);
             if (pfd.revents & POLLIN) {
@@ -386,7 +393,7 @@ void QtMirrorClient::run_loop(uint32_t display_w, uint32_t display_h) {
         }
         notify_state("connecting");
         run_session(dev_name, display_w, display_h);
-        streaming_.store(false, std::memory_order_release);
+        if (streaming_.exchange(false, std::memory_order_acq_rel)) unplugged_since = now_ms();
         if (!stop_.load(std::memory_order_acquire)) {
             notify_state("waiting");
             struct pollfd pfd {wake_fd_, POLLIN, 0};

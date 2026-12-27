@@ -697,6 +697,16 @@ int main(int argc, char** argv) {
         qcbs.on_state = [&](const std::string& st) {
             if (!ui) return;
             if (!mirror_active.load(std::memory_order_acquire)) return;
+            if (st == "waiting" || st == "connecting") {
+                // The last picture must not stay: it would hide the page with the way back to CarPlay.
+                video_live.store(false);
+                if (renderer) renderer->clear_video();
+                decoder.reset();
+                if (mirror_audio_started.exchange(false, std::memory_order_acq_rel)) audio.on_audio_stopped(100);
+            } else if (st == "unplugged") {
+                ui->show_alert("手机已拔出，自动退回 CarPlay");
+                want_mirror_mode.store(false, std::memory_order_release);
+            }
             if (st == "waiting") ui->set_mirror_state(AppUi::MirrorState::WaitingUsb);
             else if (st == "connecting") ui->set_mirror_state(AppUi::MirrorState::Connecting);
             else if (st == "streaming") ui->set_mirror_state(AppUi::MirrorState::Streaming);

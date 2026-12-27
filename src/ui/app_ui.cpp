@@ -641,7 +641,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
         }
         panel_open = panel_open_;
         if (has_video && !panel_open) {
-            if (mirror_state_ == MirrorState::Streaming) {
+            if (mirror_state_ != MirrorState::Off) {
                 quick_mode = 3; // exit wired screen mirroring
             } else if (win_w >= 1800 && win_h >= 1160) {
                 quick_mode = 1; // fullscreen CarPlay -> card

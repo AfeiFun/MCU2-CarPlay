@@ -700,6 +700,7 @@ int main(int argc, char** argv) {
             if (st == "waiting") ui->set_mirror_state(AppUi::MirrorState::WaitingUsb);
             else if (st == "connecting") ui->set_mirror_state(AppUi::MirrorState::Connecting);
             else if (st == "streaming") ui->set_mirror_state(AppUi::MirrorState::Streaming);
+            else if (st == "trust") ui->show_alert("请解锁 iPhone / iPad，并点「信任」");
         };
         qcbs.on_video_config = [&](uint32_t w, uint32_t h, const Bytes& avcc) {
             if (headless || !mirror_active.load(std::memory_order_acquire)) return;
@@ -734,6 +735,7 @@ int main(int argc, char** argv) {
             audio.on_audio_payload(100, fmt_copy, data, len, 0);
         };
         qt_mirror.set_callbacks(std::move(qcbs));
+        qt_mirror.set_pairings_dir(pairings_dir);
     }
 
     // Monitor Tesla Park gear (safety interlock for USB mirroring) and day/night mode (auto dark CarPlay)

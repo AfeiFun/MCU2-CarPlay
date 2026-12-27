@@ -1,4 +1,6 @@
 #include "usb/qt_mirror_client.h"
+#include "apple/lockdown.h"
+#include "apple/usbmux_tcp.h"
 #include "common/log.h"
 
 #include <cerrno>
@@ -114,14 +116,15 @@ int usb_control(int fd, uint8_t req_type, uint8_t req, uint16_t val, uint16_t id
     return ::ioctl(fd, USBDEVFS_CONTROL, &ctrl);
 }
 
-bool usb_bulk_write_all(int fd, uint8_t ep_out, const uint8_t* data, size_t len) {
+bool usb_bulk_write_all(int fd, uint8_t ep_out, const uint8_t* data, size_t len,
+                        unsigned int timeout_ms = 2000) {
     size_t sent = 0;
     while (sent < len) {
         size_t chunk = std::min<size_t>(len - sent, 16384);
         struct usbdevfs_bulktransfer bt {};
         bt.ep = ep_out;
         bt.len = static_cast<unsigned int>(chunk);
-        bt.timeout = 2000;
+        bt.timeout = timeout_ms;
         bt.data = const_cast<uint8_t*>(data + sent);
         int rc = ::ioctl(fd, USBDEVFS_BULK, &bt);
         if (rc < 0) {
@@ -174,9 +177,53 @@ bool probe_valeria_layout(const std::string& dev_name, QtUsbLayout& out) {
     return out.found;
 }
 
+// Back to the plain configurations: the "off" request, then a port reset if that is not enough.
+void leave_capture_mode(const std::string& dev_name, const std::atomic<bool>& stop_flag) {
+    std::string node;
+    if (resolve_usb_dev_node(dev_name, node)) {
+        const int fd = ::open(node.c_str(), O_RDWR | O_CLOEXEC);
+        if (fd >= 0) {
+            usb_control(fd, 0x40, 0x52, 0x00, 0x00, nullptr, 0, 1000);
+            ::close(fd);
+        }
+    }
+    write_text_file("/sys/bus/usb/devices/" + dev_name + "/bConfigurationValue", "1\n");
+
+    const uint64_t start = now_ms();
+    bool reset = false;
+    while (!stop_flag.load() && now_ms() - start < 6000) {
+        ::usleep(100000);
+        std::string found;
+        QtUsbLayout check;
+        if (!find_iphone_sysfs(found)) continue;
+        if (!probe_valeria_layout(found, check)) {
+            LOGI(kTag, "phone is back in its normal USB mode%s", reset ? " (port reset)" : "");
+            return;
+        }
+        if (!reset && now_ms() - start > 800 && resolve_usb_dev_node(found, node)) {
+            const int fd = ::open(node.c_str(), O_RDWR | O_CLOEXEC);
+            if (fd < 0) continue;
+            ::ioctl(fd, USBDEVFS_RESET, nullptr); // ENODEV is normal: the phone comes back as a new device
+            ::close(fd);
+            reset = true;
+        }
+    }
+    LOGW(kTag, "phone did not leave capture mode");
+}
+
 bool activate_valeria_config(std::string& dev_name, QtUsbLayout& layout, const std::atomic<bool>& stop_flag) {
     std::string base = "/sys/bus/usb/devices/" + dev_name;
     write_text_file(base + "/power/control", "on\n");
+
+    // PING only comes after a fresh activation. A phone still in capture mode from an interrupted
+    // session ignores the "off" request, but a port reset re-enumerates it like a replug.
+    if (probe_valeria_layout(dev_name, layout)) {
+        LOGI(kTag, "phone is still in capture mode, resetting it first");
+        leave_capture_mode(dev_name, stop_flag);
+        if (stop_flag.load()) return false;
+        if (!find_iphone_sysfs(dev_name)) return false;
+        base = "/sys/bus/usb/devices/" + dev_name;
+    }
 
     if (!probe_valeria_layout(dev_name, layout)) {
         std::string node;
@@ -215,76 +262,71 @@ bool activate_valeria_config(std::string& dev_name, QtUsbLayout& layout, const s
     }
 
     write_text_file(base + "/power/control", "on\n");
-    std::string cur_cfg_str;
-    read_text_file(base + "/bConfigurationValue", cur_cfg_str);
-    if (std::atoi(cur_cfg_str.c_str()) != layout.config_value) {
-        LOGI(kTag, "selecting QuickTime USB configuration %u on %s", layout.config_value, dev_name.c_str());
-        if (!write_text_file(base + "/bConfigurationValue", std::to_string(layout.config_value) + "\n")) {
-            LOGE(kTag, "failed to write bConfigurationValue=%u: %s", layout.config_value, std::strerror(errno));
-            return false;
-        }
-        ::usleep(250000);
+    // Always through the plain configuration before it, so that the phone sets its capture side up anew.
+    const std::string cfg_path = base + "/bConfigurationValue";
+    if (layout.config_value > 1) {
+        write_text_file(cfg_path, std::to_string(layout.config_value - 1) + "\n");
     }
+    LOGI(kTag, "selecting QuickTime USB configuration %u on %s", layout.config_value, dev_name.c_str());
+    if (!write_text_file(cfg_path, std::to_string(layout.config_value) + "\n")) {
+        LOGE(kTag, "failed to write bConfigurationValue=%u: %s", layout.config_value, std::strerror(errno));
+        return false;
+    }
+    ::usleep(250000);
     return true;
 }
 
 } // namespace
 
 QtUsbLayout QtMirrorClient::parse_valeria_descriptors(const uint8_t* data, size_t len) {
-    QtUsbLayout result;
-    if (!data || len < 18) return result;
+    if (!data || len < 18) return {};
 
-    uint8_t cur_cfg = 0;
-    bool in_valeria_if = false;
-    uint8_t cur_if = 0;
-    uint8_t ep_in = 0;
-    uint8_t ep_out = 0;
+    enum class Kind { Other, Valeria, Mux };
+    QtUsbLayout cur;
+    Kind kind = Kind::Other;
+    uint8_t ifnum = 0, ep_in = 0, ep_out = 0;
 
     size_t pos = 0;
     while (pos + 2 <= len) {
-        uint8_t dlen = data[pos];
-        uint8_t dtype = data[pos + 1];
+        const uint8_t dlen = data[pos];
+        const uint8_t dtype = data[pos + 1];
         if (dlen < 2 || pos + dlen > len) break;
 
         if (dtype == 0x02 && dlen >= 9) { // Configuration descriptor
-            if (in_valeria_if && ep_in && ep_out) break;
-            cur_cfg = data[pos + 5];
-            in_valeria_if = false;
-            ep_in = 0;
-            ep_out = 0;
+            if (cur.found) break;
+            cur = {};
+            cur.config_value = data[pos + 5];
+            kind = Kind::Other;
         } else if (dtype == 0x04 && dlen >= 9) { // Interface descriptor
-            if (in_valeria_if && ep_in && ep_out) break;
-            uint8_t ifnum = data[pos + 2];
-            uint8_t alt = data[pos + 3];
-            uint8_t iclass = data[pos + 5];
-            uint8_t isub = data[pos + 6];
-            if (alt == 0 && iclass == 0xFF && isub == 0x2A) {
-                in_valeria_if = true;
-                cur_if = ifnum;
-                ep_in = 0;
-                ep_out = 0;
-            } else {
-                in_valeria_if = false;
-            }
-        } else if (dtype == 0x05 && dlen >= 7 && in_valeria_if) { // Endpoint descriptor
-            uint8_t addr = data[pos + 2];
-            uint8_t attr = data[pos + 3];
-            if ((attr & 0x03) == 0x02) { // Bulk endpoint
-                if (addr & 0x80) ep_in = addr;
-                else ep_out = addr;
+            const uint8_t alt = data[pos + 3], cls = data[pos + 5], sub = data[pos + 6];
+            kind = Kind::Other;
+            if (alt == 0 && cls == 0xFF && sub == 0x2A && !cur.found) kind = Kind::Valeria;
+            else if (alt == 0 && cls == 0xFF && sub == 0xFE && !cur.mux_found) kind = Kind::Mux;
+            ifnum = data[pos + 2];
+            ep_in = ep_out = 0;
+        } else if (dtype == 0x05 && dlen >= 7 && kind != Kind::Other) { // Endpoint descriptor
+            const uint8_t addr = data[pos + 2];
+            if ((data[pos + 3] & 0x03) == 0x02) { // Bulk endpoint
+                (addr & 0x80 ? ep_in : ep_out) = addr;
                 if (ep_in && ep_out) {
-                    result.found = true;
-                    result.config_value = cur_cfg;
-                    result.iface_num = cur_if;
-                    result.ep_in = ep_in;
-                    result.ep_out = ep_out;
-                    return result;
+                    if (kind == Kind::Valeria) {
+                        cur.found = true;
+                        cur.iface_num = ifnum;
+                        cur.ep_in = ep_in;
+                        cur.ep_out = ep_out;
+                    } else {
+                        cur.mux_found = true;
+                        cur.mux_iface = ifnum;
+                        cur.mux_ep_in = ep_in;
+                        cur.mux_ep_out = ep_out;
+                    }
+                    kind = Kind::Other;
                 }
             }
         }
         pos += dlen;
     }
-    return result;
+    return cur.found ? cur : QtUsbLayout{};
 }
 
 QtMirrorClient::QtMirrorClient() {
@@ -359,6 +401,59 @@ void QtMirrorClient::run_loop(uint32_t display_w, uint32_t display_h) {
     notify_state("stopped");
 }
 
+bool QtMirrorClient::prove_trust(int usb_fd, const std::string& dev_name, const QtUsbLayout& layout) {
+    if (!layout.mux_found) {
+        LOGW(kTag, "no usbmux interface next to Valeria; skipping the trust check");
+        return true;
+    }
+    if (!claim_interface_retry(usb_fd, dev_name, layout.config_value, layout.mux_iface)) {
+        LOGE(kTag, "failed to claim usbmux interface %u: %s", layout.mux_iface, std::strerror(errno));
+        return false;
+    }
+
+    UsbmuxHost mux([&](const uint8_t* data, size_t len) {
+        if (!usb_bulk_write_all(usb_fd, layout.mux_ep_out, data, len)) return false;
+        if (len % 512 != 0) return true;
+        struct usbdevfs_bulktransfer zlp {};
+        zlp.ep = layout.mux_ep_out;
+        zlp.timeout = 1000;
+        return ::ioctl(usb_fd, USBDEVFS_BULK, &zlp) >= 0;
+    });
+    std::atomic<bool> rx_stop{false};
+    std::thread rx([&] {
+        std::vector<uint8_t> buf(kBulkInBufSize);
+        while (!rx_stop.load(std::memory_order_acquire)) {
+            struct usbdevfs_bulktransfer bt {};
+            bt.ep = layout.mux_ep_in;
+            bt.len = static_cast<unsigned int>(buf.size());
+            bt.timeout = 100;
+            bt.data = buf.data();
+            const int rc = ::ioctl(usb_fd, USBDEVFS_BULK, &bt);
+            if (rc > 0) mux.on_usb_rx(buf.data(), static_cast<size_t>(rc));
+            else if (rc < 0 && errno != ETIMEDOUT && errno != EINTR) {
+                LOGW(kTag, "usbmux read ended: %s", std::strerror(errno));
+                break;
+            }
+        }
+    });
+
+    std::string udid;
+    read_text_file("/sys/bus/usb/devices/" + dev_name + "/serial", udid);
+    bool ok = false;
+    if (mux.handshake(3000)) {
+        LockdownClient ld(mux, pairings_dir_, [&](const std::string& phase) { notify_state(phase); });
+        ok = ld.prove_trust(udid, stop_);
+    }
+    mux.close();
+    rx_stop.store(true, std::memory_order_release);
+    rx.join();
+    unsigned int uif = layout.mux_iface;
+    ::ioctl(usb_fd, USBDEVFS_RELEASEINTERFACE, &uif);
+    if (ok) LOGI(kTag, "Lockdown session started and stopped: this car is trusted");
+    else LOGW(kTag, "Lockdown trust check failed; is the phone unlocked?");
+    return ok;
+}
+
 bool QtMirrorClient::run_session(std::string& dev_name, uint32_t display_w, uint32_t display_h) {
     QtUsbLayout layout;
     if (!activate_valeria_config(dev_name, layout, stop_)) return false;
@@ -373,6 +468,17 @@ bool QtMirrorClient::run_session(std::string& dev_name, uint32_t display_w, uint
     int usb_fd = ::open(node.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (usb_fd < 0) {
         LOGE(kTag, "open %s failed: %s", node.c_str(), std::strerror(errno));
+        return false;
+    }
+
+    if (!prove_trust(usb_fd, dev_name, layout)) {
+        ::close(usb_fd);
+        leave_capture_mode(dev_name, stop_);
+        return false;
+    }
+    if (stop_.load(std::memory_order_acquire)) {
+        ::close(usb_fd);
+        leave_capture_mode(dev_name, stop_);
         return false;
     }
 
@@ -449,6 +555,8 @@ bool QtMirrorClient::run_session(std::string& dev_name, uint32_t display_w, uint
     rx_acc.reserve(256 * 1024);
     size_t rx_head = 0;
     bool fatal = false;
+    const uint64_t opened_ms = now_ms();
+    bool got_data = false, active_ping_sent = false;
 
     while (!stop_.load(std::memory_order_acquire) && !fatal) {
         struct pollfd pfds[2] = {
@@ -459,6 +567,21 @@ bool QtMirrorClient::run_session(std::string& dev_name, uint32_t display_w, uint
         if (prc < 0) {
             if (errno == EINTR) continue;
             break;
+        }
+        if (!got_data) {
+            const uint64_t waited = now_ms() - opened_ms;
+            if (!active_ping_sent && waited > 1000) {
+                // iOS may expose the endpoints before it starts them; this request gets it going.
+                active_ping_sent = true;
+                const int kick = usb_control(usb_fd, 0x40, 0x40, 0x6400, 0x6400, nullptr, 0, 1000);
+                static const uint8_t kActivePing[16] = {0x10, 0, 0, 0, 'g', 'n', 'i', 'p',
+                                                        0x01, 0, 0, 0, 0x01, 0, 0, 0};
+                const bool ok = usb_bulk_write_all(usb_fd, layout.ep_out, kActivePing, sizeof(kActivePing), 500);
+                LOGI(kTag, "no PING after 1 s: kick rc=%d, own PING %s", kick, ok ? "sent" : "not taken");
+            } else if (waited > 8000) {
+                LOGW(kTag, "phone sent nothing for 8 s, restarting the session");
+                break;
+            }
         }
         if (pfds[1].revents & POLLIN) {
             uint64_t v = 0;
@@ -482,6 +605,7 @@ bool QtMirrorClient::run_session(std::string& dev_name, uint32_t display_w, uint
                 auto* slot = static_cast<InUrb*>(reaped->usercontext);
                 slot->active = false;
                 if (reaped->status == 0 && reaped->actual_length > 0) {
+                    got_data = true;
                     const uint8_t* ptr = slot->buf.data();
                     rx_acc.insert(rx_acc.end(), ptr, ptr + reaped->actual_length);
 
@@ -543,9 +667,11 @@ bool QtMirrorClient::run_session(std::string& dev_name, uint32_t display_w, uint
     unsigned int uif = layout.iface_num;
     ::ioctl(usb_fd, USBDEVFS_RELEASEINTERFACE, &uif);
 
-    // Disable hidden QuickTime config so iPhone returns to standard USB/CarPlay mode cleanly
-    usb_control(usb_fd, 0x40, 0x52, 0x00, 0x00, nullptr, 0, 500);
     ::close(usb_fd);
+    // Wired CarPlay needs the phone back in its normal mode, without replugging the cable.
+    static const std::atomic<bool> kNeverStop{false};
+    std::string still;
+    if (find_iphone_sysfs(still)) leave_capture_mode(still, kNeverStop);
     LOGI(kTag, "QuickTime mirror session ended (video=%llu frames, audio=%llu frames)",
          static_cast<unsigned long long>(proto.video_frames()),
          static_cast<unsigned long long>(proto.audio_frames()));

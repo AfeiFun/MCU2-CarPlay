@@ -59,7 +59,9 @@ void test_descriptor_parser() {
     desc.insert(desc.end(), {9, 0x04, 0, 0, 0, 0xFF, 0xFE, 0x02, 0});
     // Config 7 (9B) + Interface 1 (USBMUX) + Interface 2 (Valeria 0xFF/0x2A, ep 0x83 IN / 0x04 OUT)
     desc.insert(desc.end(), {9, 0x02, 41, 0, 2, 7, 0, 0x80, 250});
-    desc.insert(desc.end(), {9, 0x04, 1, 0, 0, 0xFF, 0xFE, 0x02, 0});
+    desc.insert(desc.end(), {9, 0x04, 1, 0, 2, 0xFF, 0xFE, 0x02, 0});
+    desc.insert(desc.end(), {7, 0x05, 0x85, 0x02, 0x00, 0x02, 0});
+    desc.insert(desc.end(), {7, 0x05, 0x02, 0x02, 0x00, 0x02, 0});
     desc.insert(desc.end(), {9, 0x04, 2, 0, 2, 0xFF, 0x2A, 0xFF, 0});
     desc.insert(desc.end(), {7, 0x05, 0x83, 0x02, 0x00, 0x02, 0});
     desc.insert(desc.end(), {7, 0x05, 0x04, 0x02, 0x00, 0x02, 0});
@@ -70,6 +72,10 @@ void test_descriptor_parser() {
     CHECK(layout.iface_num == 2);
     CHECK(layout.ep_in == 0x83);
     CHECK(layout.ep_out == 0x04);
+    CHECK(layout.mux_found);
+    CHECK(layout.mux_iface == 1);
+    CHECK(layout.mux_ep_in == 0x85);
+    CHECK(layout.mux_ep_out == 0x02);
     std::printf("[PASS] descriptor_parser\n");
 }
 

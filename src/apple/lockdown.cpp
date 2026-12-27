@@ -561,15 +561,14 @@ std::optional<LockdownPairRecord> LockdownClient::pair_new(const std::atomic<boo
     return std::nullopt;
 }
 
-std::optional<CarKitConnection> LockdownClient::try_open_with_record(
+std::shared_ptr<UsbmuxTlsStream> LockdownClient::start_session(
     const LockdownPairRecord& rec, bool& invalid_record)
 {
     invalid_record = false;
     auto tcp = mux_.connect(kLockdownPort, 5000);
-    if (!tcp) return std::nullopt;
+    if (!tcp) return nullptr;
     auto ch = std::make_shared<UsbmuxTlsStream>(tcp);
 
-    // 1. StartSession
     PlistValue req = PlistValue::make_dict();
     req.set("Label", PlistValue::make_string(kLabel));
     req.set("ProtocolVersion", PlistValue::make_string("2"));
@@ -578,7 +577,7 @@ std::optional<CarKitConnection> LockdownClient::try_open_with_record(
     req.set("SystemBUID", PlistValue::make_string(rec.system_buid));
 
     auto resp = request(*ch, req, 5000);
-    if (!resp) return std::nullopt;
+    if (!resp) return nullptr;
     if (const PlistValue* err = resp->get("Error")) {
         std::string es = err->as_string();
         LOGW(kTag, "StartSession error: %s", es.c_str());
@@ -586,15 +585,25 @@ std::optional<CarKitConnection> LockdownClient::try_open_with_record(
             es.find("InvalidPairRecord") != std::string::npos) {
             invalid_record = true;
         }
-        return std::nullopt;
+        return nullptr;
     }
 
+    session_id_ = resp->get("SessionID") ? resp->get("SessionID")->as_string() : std::string();
     if (resp->get("EnableSessionSSL") && resp->get("EnableSessionSSL")->as_bool()) {
         if (!ch->upgrade_to_tls(rec, 10000)) {
             LOGE(kTag, "Lockdown TLS upgrade failed");
-            return std::nullopt;
+            return nullptr;
         }
     }
+    return ch;
+}
+
+std::optional<CarKitConnection> LockdownClient::try_open_with_record(
+    const LockdownPairRecord& rec, bool& invalid_record)
+{
+    // 1. StartSession
+    auto ch = start_session(rec, invalid_record);
+    if (!ch) return std::nullopt;
 
     if (admit_) {
         PlistValue areq = PlistValue::make_dict();
@@ -676,6 +685,45 @@ std::optional<CarKitConnection> LockdownClient::open_carkit(
 
     bool invalid = false;
     return try_open_with_record(*fresh, invalid);
+}
+
+bool LockdownClient::prove_trust(const std::string& udid, const std::atomic<bool>& cancel_flag) {
+    ::mkdir(pairings_dir_.c_str(), 0700);
+    const std::string file_path = pairings_dir_ + "/" + lockdown_pairing_file(lockdown_phone_id(udid));
+
+    std::shared_ptr<UsbmuxTlsStream> ch;
+    bool invalid = false;
+    if (auto rec = LockdownPairRecord::load_from_file(file_path)) {
+        ch = start_session(*rec, invalid);
+        if (!ch && !invalid) return false;
+    }
+    if (!ch) {
+        auto fresh = pair_new(cancel_flag);
+        if (!fresh) return false;
+        if (!fresh->save_to_file(file_path)) {
+            LOGW(kTag, "could not persist pair record to %s", file_path.c_str());
+        }
+        ch = start_session(*fresh, invalid);
+        if (!ch) return false;
+    }
+
+    PlistValue lreq = PlistValue::make_dict();
+    lreq.set("Label", PlistValue::make_string(kLabel));
+    lreq.set("Request", PlistValue::make_string("GetValue"));
+    lreq.set("Key", PlistValue::make_string("PasswordProtected"));
+    if (auto r = request(*ch, lreq, 2000)) {
+        const PlistValue* v = r->get("Value");
+        LOGI(kTag, "phone screen is %s", !v ? "?" : v->as_bool() ? "LOCKED (unlock it to mirror)" : "unlocked");
+    }
+
+    // The session id is optional here: closing the connection ends the session as well.
+    PlistValue req = PlistValue::make_dict();
+    req.set("Label", PlistValue::make_string(kLabel));
+    req.set("Request", PlistValue::make_string("StopSession"));
+    if (!session_id_.empty()) req.set("SessionID", PlistValue::make_string(session_id_));
+    request(*ch, req, 2000);
+    ch->close();
+    return true;
 }
 
 } // namespace carplay

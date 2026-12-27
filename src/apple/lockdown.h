@@ -91,6 +91,10 @@ public:
                                                 const std::atomic<bool>& cancel_flag,
                                                 bool may_pair = true);
 
+    // Starts and stops one trusted Lockdown session, pairing first if needed. The phone keeps the
+    // QuickTime (Valeria) interface silent until the host has done this on the current attachment.
+    bool prove_trust(const std::string& udid, const std::atomic<bool>& cancel_flag);
+
     // Asked in a trusted session, before CarPlay is requested, with the phone's Bluetooth address ("" if
     // it does not say). False stops open_carkit there, and refused() tells so.
     using AdmitCb = std::function<bool(const std::string& bt_address)>;
@@ -100,6 +104,8 @@ public:
 private:
     std::optional<PlistValue> request(UsbmuxTlsStream& ch, const PlistValue& req, int timeout_ms = 10000);
     std::optional<LockdownPairRecord> pair_new(const std::atomic<bool>& cancel_flag);
+    // Lockdown connection with a started (TLS) session, or null.
+    std::shared_ptr<UsbmuxTlsStream> start_session(const LockdownPairRecord& rec, bool& invalid_record);
     std::optional<CarKitConnection> try_open_with_record(const LockdownPairRecord& rec,
                                                          bool& invalid_record);
 
@@ -108,6 +114,7 @@ private:
     StatusCb on_status_;
     AdmitCb admit_;
     bool refused_ = false;
+    std::string session_id_;
 };
 
 } // namespace carplay

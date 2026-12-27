@@ -1,262 +1,450 @@
 # MCU2-CarPlay
 
-在 Tesla Model 3 的 Intel MCU2 车机上直接运行的 CarPlay 接收端。iPhone 插上车内 USB 口即可使用，不需要外接盒子，也不经过浏览器；另有可选的无线连接。
+在 Tesla Intel MCU2 车机上原生运行的 CarPlay 接收端。iPhone 通过车内 USB 直接连接，不需要外接 CarPlay 盒子，也不经过浏览器投屏；可选实验性无线 CarPlay，并支持驻车时通过同一根 USB 线进行有线屏幕镜像。
 
-[English summary](#english-summary)
-
-| 等待页 | 投屏设置 |
-|---|---|
-| ![等待页](assets/screenshots/waiting.png) | ![投屏设置](assets/screenshots/settings.png) |
+> **来源说明**
+>
+> 本项目最初 fork 自 [DooperJ/MCU2-CarPlay](https://github.com/DooperJ/MCU2-CarPlay)，现由 [AfeiFun](https://github.com/AfeiFun) 独立维护。原项目与本仓库均以 GPL-3.0 发布，来源与第三方致谢见 [NOTICE.md](NOTICE.md)。
+>
+> 本仓库在上游基础上增加了全屏布局切换、P 挡 USB 有线屏幕镜像、车机昼夜模式同步、镜像音视频稳定性与断线恢复等功能。上游项目不对这些改动负责。
 
 > [!WARNING]
-> 这是个人实验项目，与 Apple、Tesla 无关，未经任何认证。它以 root 身份运行在车机上，可能影响中控、蓝牙和音频，也可能影响保修。请只在停车时安装和调试，风险自负。
+> 这是个人实验项目，与 Apple、Tesla 均无从属或认证关系。程序以 root 身份运行在车机上，可能影响中控、蓝牙、Wi-Fi 与音频，也可能影响保修。请只在驻车时安装和调试，风险自负。
 
-## 项目状态
+## 当前状态
 
-各版本的变化见[更新日志](CHANGELOG.md)。
+- 源码版本号：`0.9.4-rc.1`，并包含本仓库独立维护的全屏、有线镜像与昼夜同步改动。
+- 当前仓库**不附带预编译安装包**，需要从源码构建。
+- 上游版本变化记录见 [CHANGELOG.md](CHANGELOG.md)；本仓库独立新增功能以本 README 为准。
+- 已在以下环境完成主要实车验证，其他车型、固件和地区未知：
 
-当前是**非正式版本（0.9.3）**。有线和无线连接在我自己的车上用过，无线与车机 Wi-Fi 共存、重新配对也用 iPhone 实测过；0.9.3 在此基础上修复了无高级娱乐包且未连 Wi-Fi 时无法打开 CarPlay 的问题。
-
-0.9.4-rc.1 是候选版本，修复无线播放音乐时声音断续；通话还没有在车上测过。
-
-这个项目是我为自己的车做的，分享出来供有需要的人参考：
-
-- **新功能**：除非我自己用得上，否则不会再开发，功能需求一般不会处理。
-- **Bug**：明显的问题欢迎提 [issue](https://github.com/DooperJ/MCU2-CarPlay/issues)，我会尽量修复。请附上车型、固件版本、有线还是无线、复现步骤和[调试日志](#常见问题)。我只有一台车，其他车型和固件上的问题可能无法复现。
-- **自己修改**：欢迎 fork，按 GPL-3.0 自由修改和发布。
-
-## 开始之前
-
-缺少任何一项都无法使用：
-
-1. **Intel MCU2 车机**，并且**已经有 root 权限和 SSH 登录**。本项目不提供获取 root 的方法。
-2. **MFi 证书和私钥**，需要自备，见[下文](#mfi-证书)。
-3. 一台能用 SSH 连上车机的电脑，**Windows、macOS、Linux 都可以**。不需要自己编译。
-
-目前只在以下环境验证过，其他车型、固件和地区未知：
-
-| 项目 | 版本 |
+| 项目 | 已验证环境 |
 |---|---|
-| 车机 | Tesla Model 3，MCU2（Intel Atom A3950） |
+| 车型 | Tesla Model 3 Performance，Intel MCU2（Atom A3950，`x86_64`） |
 | 固件 | 中国区 `2026.26.200.11` |
-| 车机运行库 | glibc 2.41、FFmpeg 6（libavcodec 60） |
+| 运行库 | glibc 2.41、FFmpeg 6（`libavcodec.so.60`）、OpenSSL 3 |
+| 手机 | iPhone 有线 CarPlay、无线 CarPlay 与 USB 有线镜像 |
 
-菜单图标目前只在中国区显示。其他地区需要修改 `webapp/tesla.carplay/webapp.json` 里的 `regions`，未经测试。车机升级固件后，本程序可能失效。
+`webapp/tesla.carplay/webapp.json` 默认只在中国区显示菜单图标。其他地区需要自行调整 `regions`，且未经验证。
 
-## 功能
+## 功能概览
 
-- 有线 CarPlay（默认），以及可选的无线 CarPlay（实验性）
-- H.264 / H.265 硬件解码，最高 60 帧，支持卡片和最大化显示
-- 触控、音乐、通话和 Siri 麦克风
-- 左侧原厂媒体卡片显示歌名和封面，方向盘可切歌
-- 车机应用菜单中的独立图标，以及中文设置界面
+### CarPlay
 
-## 安装
+- **有线 CarPlay（默认）**：插入前排 USB 数据口即可使用；不依赖 TUN、外接盒子或无线网络。
+- **无线 CarPlay（实验性）**：支持“仅有线”和“优先有线”两种模式；未插线时自动走无线。
+- H.264 / H.265 硬件解码，30 / 60 帧可选；默认推荐 H.264、60 帧。
+- H.264 VA-API 解码 + EGL 直合成，尽量降低 CPU 与内存占用。
+- 触控、音乐、通话、Siri 麦克风；麦克风静音或电话误走车机原厂蓝牙时会给出提示。
+- 左侧原厂媒体卡片可显示歌名和封面，方向盘可切歌；可在设置中关闭接管，与车机原厂媒体共存。
+- 车机应用菜单中的原生 CarPlay 图标与中文设置面板。
 
-下面的命令在 Windows（PowerShell）、macOS 和 Linux 上都一样。把 `<车机地址>` 换成你的，`0.9.3` 换成实际下载的版本。
+### 全屏布局与快捷操作
 
-### 1. 准备三个文件
+- 画布固定为 1920×1200（16:10），支持：
+  - **全屏**：最大化显示，画面在 Tesla 顶部状态栏与底部栏下方铺满；
+  - **卡片**：右侧 1180×1040 卡片。
+- 设置中的“显示模式”会保存到 `settings.properties`，并同步写入 `webapp.json` 的 `appWindowDefaultOpensToMaximized`，下次启动直接进入对应模式。
+- 全屏时点击右下角原位置会唤出自动隐藏的“卡片”快捷按钮，再点一次切回卡片。
+- 卡片模式右下角保留隐藏的“投屏”入口，点右下角唤出后再点即可进入有线屏幕镜像。
 
-放在电脑的同一个文件夹里：
+### P 挡 USB 有线屏幕镜像
 
-- `MCU2-CarPlay-0.9.3.tar.gz`：从 [Releases](https://github.com/DooperJ/MCU2-CarPlay/releases) 页面下载，不用解压
-- `certificate.p7b`：你的 MFi 配件证书，见 [MFi 证书](#mfi-证书)
-- `identity.pk8`：对应的私钥
+- 基于 Apple USB QuickTime（Valeria）协议，通过同一根 USB 线镜像 iPhone 画面与声音。
+- 复用有线 CarPlay 的 Lockdown 配对记录；进入和退出镜像不需要拔插数据线。
+- 支持 60 帧 H.264 画面、48 kHz 小端 LPCM 音频；有独立 `qt-mirror-probe` 命令行验流工具。
+- 竖屏始终完整显示；横屏默认“视频”模式，可在画面上点出快捷条后切换“视频 / 完整 / 铺满”。
+- 退出镜像、离开 P 挡（能读到挡位时）或拔线超过 3 秒时自动回到 CarPlay。
+- 拔线后会立即清除残留画面和声音；3 秒内重新接上则继续投屏。
 
-### 2. 传到车机
+> **挡位限制不是绝对保证**：代码只在明确读到非 P 挡时阻止进入，并在读到离开 P 挡时自动退出；如果车辆未上电或读不到挡位，会按旧逻辑放行。**开车前请手动退出投屏，不要依赖自动联锁。**
 
-在这个文件夹里打开终端：
+### 车机昼夜与媒体集成
 
-```sh
-ssh root@<车机地址> "mkdir -p /tmp/carplay && chmod 700 /tmp/carplay"
-scp MCU2-CarPlay-0.9.3.tar.gz certificate.p7b identity.pk8 root@<车机地址>:/tmp/carplay/
+- 只读监听车机 `VAPI_isNighttime`，读不到时回退 `LOC_solarAngleDayMode` / `GUI_displayMode`，通过 AirPlay `setNightMode` 自动同步 CarPlay 深色模式。
+- 默认接管原厂媒体卡片与方向盘媒体键；可在“高级设置”中改成“同时播放”，让方向盘继续控制车机原厂媒体。
+- 不修改车机路由和 DNS，不向只读系统分区写入文件。
+
+## 运行要求
+
+缺少以下任一项都无法使用：
+
+1. **Intel MCU2 车机**，并且已经取得 root 权限与 SSH 登录能力。本仓库不提供获取 root 的方法。
+2. **MFi 证书与私钥**：自行准备 `certificate.p7b` 和 `identity.pk8`，仓库不分发这些文件。
+3. **构建环境**：Ubuntu 24.04 x86_64（或同版本库的 Docker 容器）。macOS / Windows 可用来传文件和控制车机，但直接在非匹配环境中编译的程序无法在车上运行。
+
+程序会访问 USB、触控、音频、蓝牙、Wi-Fi 和 X11/EGL；安装前请确保车辆处于驻车状态。
+
+## 从源码构建
+
+车机运行库版本较固定，必须使用 **Ubuntu 24.04 x86_64**。在 Apple Silicon Mac 上可使用 `docker run --platform linux/amd64 ubuntu:24.04`，或在 Linux / WSL 中执行相同命令。
+
+安装依赖：
+
+```bash
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  build-essential cmake pkg-config rsync openssh-client \
+  libssl-dev libasound2-dev libopus-dev \
+  libavcodec-dev libavutil-dev libswresample-dev \
+  libva-dev libx11-dev libxext-dev libegl-dev libgles-dev \
+  libfreetype-dev fonts-noto-cjk
 ```
 
-如果 `scp` 报 `subsystem request failed`，改用 `scp -O` 再试。
+配置、编译并运行离线测试：
 
-### 3. 安装并启动
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+ctest --test-dir build --output-on-failure
+```
 
-用 `ssh root@<车机地址>` 登录车机，然后运行：
+生成的程序位于 `build/`：
+
+| 文件 | 用途 |
+|---|---|
+| `carplayd` | 主程序：CarPlay、投屏设置、USB 镜像、昼夜同步 |
+| `carplay-shell` | 原生 X11 占位壳，替代约 182 MB 的 Chromium 空白窗口 |
+| `qt-mirror-probe` | USB QuickTime 镜像验流工具，不打包进安装包 |
+
+`deploy/package.sh` 会检查 `libavcodec.so.60`、OpenSSL 3、`GLIBC_2.41` 与 `GLIBCXX_3.4.33`，版本不匹配会直接报错。
+
+仓库保留了 `.github/workflows/build.yml`：启用 GitHub Actions 后，每次 push 会构建、运行测试并上传 artifact；推送匹配的 `v<version>` 标签才会创建 Release。当前以本地编译为准。
+
+## 安装到车机
+
+### 方式 A：直接从开发机部署
+
+把 MFi 凭证放到不会被 Git 提交的目录：
+
+```text
+identity/offline-mfi/certificate.p7b
+identity/offline-mfi/identity.pk8
+```
+
+完成构建后执行：
+
+```bash
+./deploy/install-to-car.sh root@<车机地址>
+```
+
+该脚本通过 SSH/rsync 上传二进制、脚本和 WebApp 配置，校验 SHA-256 后安装到 `/home/thirdparty/carplay/`，不会自动启动程序。支持以下环境变量：
+
+```bash
+BWLIMIT=40 ./deploy/install-to-car.sh root@<车机地址>    # 限制上传速度为 40 KB/s
+WAIT_ONLINE=900 ./deploy/install-to-car.sh root@<车机地址> # 等车机上线最多 900 秒
+```
+
+然后登录车机启动：
+
+```sh
+ssh root@<车机地址> 'sh /home/thirdparty/carplay/scripts/start-carplay.sh'
+```
+
+### 方式 B：生成安装包后上传
+
+```bash
+./deploy/package.sh
+# 输出：dist/MCU2-CarPlay-0.9.4-rc.1.tar.gz
+```
+
+将安装包、`certificate.p7b` 和 `identity.pk8` 一起放到车机 `/tmp/carplay/`：
+
+```sh
+ssh root@<车机地址> 'mkdir -p /tmp/carplay && chmod 700 /tmp/carplay'
+scp dist/MCU2-CarPlay-0.9.4-rc.1.tar.gz certificate.p7b identity.pk8 \
+  root@<车机地址>:/tmp/carplay/
+```
+
+如果 `scp` 报 `subsystem request failed`，在 `scp` 后加 `-O` 重试。登录车机后安装并启动：
 
 ```sh
 cd /tmp/carplay
-tar -xzf MCU2-CarPlay-0.9.3.tar.gz
+tar -xzf MCU2-CarPlay-0.9.4-rc.1.tar.gz
 sh MCU2-CarPlay/install.sh
 sh /home/thirdparty/carplay/scripts/start-carplay.sh
 ```
 
-`install.sh` 校验文件后安装到 `/home/thirdparty/carplay/`，不会启动程序。`start-carplay.sh` 首次运行时会自动把 CarPlay 图标注册到应用菜单，**中控屏会黑屏约 10 秒**，请停车操作。
-
-安装成功后，删除车机上的临时文件（其中有私钥）：
+安装完成后立即清理临时文件，避免私钥留在 `/tmp`：
 
 ```sh
 rm -rf /tmp/carplay
 ```
 
-### 4. 连接 iPhone
+### 首次启动与冷重启
 
-1. 在车机应用菜单打开 CarPlay。
-2. 用数据线把 iPhone 接到车内前排 USB 口。
-3. 在 iPhone 上点“信任”，之后不用再点。
+- 首次启动会把 CarPlay 图标注册到车机应用菜单，**中控屏会黑屏约 10 秒**，请勿在行驶中操作。
+- 程序会把可执行文件从 `/home/thirdparty/carplay` 复制到 `/run/thirdparty/carplay` 后运行；`/home` 与 `/var` 是 `noexec`，不要把二进制直接改为从持久目录执行。
+- 车机冷重启后需要再次执行 `start-carplay.sh` 以恢复图标与运行进程。配对记录、设置和 MFi 凭证保留在 `/home/thirdparty/carplay/state` 与 `/home/thirdparty/carplay/mfi`。
+- 如果图标或 `webapp.json` 有改动，使用：
 
-**车机重启后需要再运行一次 `start-carplay.sh`**，图标会重新注册。配对记录和设置都会保留。
+```sh
+sh /home/thirdparty/carplay/scripts/start-carplay.sh --refresh-icon
+```
 
-### 升级
+### 升级与回退
 
-下载新版安装包，重复第 2、3 步。证书不用再传，会保留原来的；`start-carplay.sh` 会先停止旧版本。
+- 使用新版安装包或 `install-to-car.sh` 重复安装即可；未传 MFi 凭证时会保留原凭证。
+- 安装脚本会把上一版 `bin/` 与 `scripts/` 保存到 `/home/thirdparty/carplay/previous/`。
+- 回退时把 `previous/bin` 和 `previous/scripts` 复制回 `/home/thirdparty/carplay/`，然后重新运行 `start-carplay.sh`。
+- 如果升级涉及 `webapp.json` 或菜单配置，运行一次 `start-carplay.sh --refresh-icon`。
 
 ## MFi 证书
 
-iPhone 只连接能出示有效 MFi 配件证书、并能用对应私钥签名的设备。需要两个文件：
+iPhone 只接受能出示有效 MFi 配件证书并用对应私钥完成签名的设备：
 
 | 文件 | 内容 |
 |---|---|
-| `certificate.p7b` | 配件证书（DER） |
+| `certificate.p7b` | MFi 配件证书（DER） |
 | `identity.pk8` | 对应的 EC P-256 私钥（PKCS#8） |
 
-**本仓库和安装包都不附带证书，也不分发证书。** 文件名和格式与 [DashPlay](https://github.com/yizhixiaoheigou/DashPlay) 相同：如果你已经在用 DashPlay，直接使用它 `identity/offline-mfi/` 目录里的这两个文件。DashPlay 仓库本身同样不包含证书，关于证书的说明请看它的 README。
+**本仓库和构建产物都不包含任何证书或私钥。** 文件名与格式和 [DashPlay](https://github.com/yizhixiaoheigou/DashPlay) 相同；如果本机已有合法凭证，可自行放在本地 `identity/offline-mfi/`，该目录已被 `.gitignore` 排除。
 
-缺少证书时，安装脚本和主程序都会直接报错退出。请不要公开你的私钥。
+缺少或格式错误的凭证会导致安装脚本或 `carplayd` 报 `No usable MFi credentials` 并退出。不要把 `certificate.p7b`、`identity.pk8` 或任何配对密钥提交到 Git。
 
-## 无线 CarPlay（实验性）
+## 使用说明
 
-默认是“仅有线”，不会使用车机的蓝牙和 Wi-Fi。要用无线：
+### 有线 CarPlay
 
-1. 停车，打开“投屏设置 → 连接方式”，选“优先有线”并保存。
-2. 按界面提示点“添加”，再点“开始”。
-3. 在 iPhone 的蓝牙设置里点车名，核对配对码。
+1. 在车机应用菜单打开 **CarPlay**。
+2. 用支持数据传输的 USB 线把 iPhone 接到前排 USB 口。
+3. 解锁 iPhone，在弹窗里点“信任”并输入锁屏密码。
+4. 首次连接完成后会保存手机配对，之后直接插线即可。
 
-以后没插线时会自动无线连接，插线时优先用有线。车机刚唤醒时会先显示几秒“等待蓝牙服务”，准备好后自动连接；不想等的话，点“等待 iPhone”页面上的“立即连接”。
+### 投屏设置
 
-使用条件：
+点击界面右上角“设置”打开中文设置抽屉，点击“保存并应用”后生效。主要选项：
 
-- **车机的 Wi-Fi 开关要打开**，但不用连接任何网络。关着时，提示页面上有“打开 Wi-Fi”按钮。
-- **可以同时连着车机 Wi-Fi。** 车机的 Wi-Fi 芯片只有一个信道，CarPlay 的热点会自动跟随：连 5G Wi-Fi 时流畅；连 2.4G Wi-Fi 时也能用，但滑动可能掉帧，程序会提醒你。使用中在 5G 和 2.4G 之间切换，CarPlay 会中断约 10 到 20 秒再自动恢复。
-- **手机不能同时和车机自带的蓝牙配对。** 两边用的是同一个蓝牙地址，会互相覆盖密钥。程序发现后会停在提示页：先在车机蓝牙里忘记这台手机，再在手机上忽略这辆车，然后重新添加。
+| 设置项 | 选项与说明 |
+|---|---|
+| 连接方式 | **仅有线**（默认） / **优先有线**（没插线时自动无线） |
+| 显示大小 | 最大、较大、适中（默认）、较小、最小；改变后手机会重新协商画面尺寸 |
+| 显示模式 | **全屏**（默认，最大化窗口） / **卡片**（右侧卡片）；自动同步为 WebApp 默认打开模式 |
+| 有线屏幕镜像 | 开启或退出 P 挡 USB 有线镜像 |
+| 画面帧率 | 60 帧（默认） / 30 帧 |
+| 视频编码 | H.264（默认推荐） / H.265（实验） |
+| 已配对手机 | 查看有线和无线配对，可分别或全部忘记 |
+| 高级设置 | “收起后的画面”暂停刷新/保持刷新；“手机音乐播放时”接管车机媒体或同时播放 |
+| 连接状态 | 当前状态、手机、连接方式、分辨率、帧率、编码与软件版本 |
 
-**首次使用蓝牙前，程序会自动给车机的蓝牙沙箱打补丁**，你不需要手动运行脚本，但要知道：
+更改显示大小、帧率或编码会重新连接手机；全屏/卡片切换不会断开连接。连接方式与媒体面板选项也可能即时生效。
 
-- 车机蓝牙会断开一次，正在进行的通话或蓝牙音乐可能中断；
-- 补丁生效期间，原厂蓝牙服务的沙箱防护会放宽；
-- 切回“仅有线”不会自动撤销补丁；
-- 没有自动回滚。如果蓝牙一直不可用，请按下文撤销，或重启车机。
+### 全屏、卡片和快捷按钮
 
-补丁的具体内容和原理见 [deploy/bsa-kafel-overlay/README.md](deploy/bsa-kafel-overlay/README.md)。
+- **全屏 CarPlay**：右下角显示“卡片”胶囊约 4 秒；隐藏后点击右下角原位置会重新显示，再点一次切回卡片并保存偏好。
+- **卡片 CarPlay**：右下角“投屏”入口默认隐藏；点右下角即可唤出，再点进入 P 挡有线屏幕镜像。
+- **投屏中**：点击画面显示“退出投屏”和（横屏时的）显示模式按钮，约 4 秒后自动隐藏；再次点击画面可切换显示。
+- 快捷按钮位置已避开 Tesla 底部栏，横向位置与 CarPlay dock 行对齐。
 
-手机第一次接通后会开一个热点（没连 Wi-Fi 时用 5GHz 的 149 信道），并在该热点网卡上添加几条防火墙放行规则。热点会保留下来重复使用，切回“仅有线”、停止程序、删除手机或手机忘记了这辆车时关闭。每次新建都用新的名称和密码。
+### P 挡 USB 有线屏幕镜像
 
-已在车上验证无线的画面、触控、音乐，以及与车机 Wi-Fi 共存和重新配对；通话、Siri、车机休眠唤醒、有线与无线来回切换、手机离开车辆后的断开处理，还没有充分验证。
+入口有三种：
 
-## 停止与恢复原厂
+1. 等待页顶部“有线投屏”；
+2. “投屏设置 → 有线屏幕镜像 → 开启”；
+3. 卡片模式下点击右下角唤出“投屏”入口。
 
-以下命令都在车机上以 root 运行：
+开始前请确认：
+
+- 车辆处于 **P 挡**；
+- iPhone 已用同一根线连接并解锁；
+- 手机已信任车机；镜像使用与有线 CarPlay 相同的配对记录；
+- 当前没有在通话或进行重要操作。
+
+进入镜像后，程序会暂停 USB CarPlay 和无线流程，读取 Apple USB QuickTime 音视频流，并在 1920×1200 窗口内渲染。画面支持：
+
+- **竖屏**：完整等比显示，左右留黑边；
+- **横屏 · 视频（默认）**：按中间 16:9 视频区域放大，裁掉手机界面两侧黑边；
+- **横屏 · 完整**：保留整个手机横屏画面；
+- **横屏 · 铺满**：填满 1920×1200，会裁掉左右部分内容。
+
+横屏时“视频 / 完整 / 铺满”按钮在“退出投屏”左侧，按此顺序循环；退出镜像或重启程序后回到默认“视频”。
+
+退出方式：
+
+- 点击画面，再点右下角“退出投屏”；
+- 打开设置点击“退出”；
+- 离开 P 挡（只有成功读取到非 P 挡时）；
+- 拔出手机超过 3 秒。
+
+退出和断线处理：
+
+- 正常退出后自动恢复原全屏/卡片布局和无线连接状态，不需要拔线；
+- 拔掉手机会立刻清除残留视频与音频，约 3 秒后提示“手机已拔出，自动退回 CarPlay”；
+- 若只是线松动，3 秒内重新接上会继续镜像；
+- 残留镜像状态会在退出或重连时通过 USB 端口复位清理。
+
+已验证单台 iPhone 的镜像、横竖屏切换、暂停恢复音频和拔线退回流；**iPad 镜像尚未验证**，音频时钟在极端卡顿下仍可能漂移，遇到异常请用 `qt-mirror-probe` 抓取数据排查。
+
+### 昼夜模式同步
+
+`carplayd` 启动后每约 1.5 秒读取一次只读车机 DataValue：
+
+1. `VAPI_isNighttime`；
+2. 不可用时回退 `LOC_solarAngleDayMode`；
+3. 仍不可用时回退 `GUI_displayMode`。
+
+状态变化时通过 AirPlay `setNightMode` 通知当前 CarPlay 会话；新会话建立时也会补发当前状态。该功能不修改车机主题，也不写入车机配置。
+
+### 无线 CarPlay（实验性）
+
+1. 停车，在“投屏设置 → 连接方式”选择“优先有线”并保存。
+2. 在设置页“添加无线手机”点“添加/开始”。
+3. 在 iPhone 蓝牙列表中选择车名并核对配对码。
+4. 以后未插线时自动无线连接，插线时优先使用有线。
+
+使用条件与注意事项：
+
+- 车机 **Wi‑Fi 开关必须打开**，但不要求连接外部 Wi‑Fi；关闭时等待页会提供“打开 Wi‑Fi”。
+- 手机不能同时与车机原厂蓝牙配对；同一个蓝牙地址会互相覆盖密钥。程序检测到冲突会要求先在车机和手机两边忘记配对。
+- 车机可同时连接外部 5G/2.4G Wi‑Fi；CarPlay 热点会自动跟随信道。5G 下通常流畅，2.4G 下可能掉帧；在 5G 与 2.4G 间切换会中断约 10–20 秒再恢复。
+- 首次使用蓝牙前，程序会通过 `bsa-dg-overlay.sh` 临时放宽车机蓝牙服务的 seccomp 沙箱，并重启一次蓝牙服务。该补丁无自动回滚，切回“仅有线”也不会撤销；可执行 `bsa-dg-overlay.sh revert` 或重启车机恢复。
+- 0.9.4-rc.1 修复了后台扫描 Wi‑Fi 时音乐丢包/断续的问题；**无线通话和更多组合场景仍未充分实车验证**。
+- 手机接通后会建立一个保留下来的热点并添加临时防火墙规则；停止程序或切回仅有线会关闭热点。
+
+## 停止、卸载与恢复原厂
+
+以下命令均在车机上以 root 运行：
 
 ```sh
 cd /home/thirdparty/carplay/scripts
 
-sh stop-carplay.sh                  # 停止程序，保留图标
-sh stop-carplay.sh --umount-icon    # 停止程序并移除图标，中控屏会黑屏约 10 秒
-sh bsa-dg-overlay.sh revert         # 撤销蓝牙补丁（用过无线才需要）
+sh stop-carplay.sh                  # 停止程序，保留菜单图标
+sh stop-carplay.sh --umount-icon    # 停止并移除图标（中控会黑屏约 10 秒）
+sh bsa-dg-overlay.sh revert         # 撤销蓝牙沙箱补丁（只在用过无线后需要）
 ```
 
-完全卸载：执行后两条命令，再删除 `/home/thirdparty/carplay/`（其中有证书、配对记录和设置）。
+完全卸载时，先执行以上命令，再删除：
 
-程序不写入车机系统分区。图标和蓝牙补丁都是临时覆盖，重启车机后自动消失。
+```sh
+rm -rf /home/thirdparty/carplay
+```
 
-## 常见问题
+该目录包含 MFi 凭证、配对记录、设置与上一版备份。程序不写入只读系统分区；菜单图标和蓝牙补丁都是运行时临时覆盖，重启车机后自动失效。
 
-**应用菜单里没有 CarPlay**
-运行 `sh start-carplay.sh --refresh-icon` 重新注册。非中国区请先看上文的 `regions` 说明。
+## 日志与排障
 
-**报错 `No usable MFi credentials`**
-证书缺失，或两个文件的格式不对，见 [MFi 证书](#mfi-证书)。
+### 日志位置
 
-**插线后没有反应**
-确认数据线支持数据传输，解锁 iPhone 并留意“信任”弹窗，再重新插拔一次。
+- 主日志：`/run/thirdparty/carplay/carplayd.log`（轮转保留最近几次运行）
+- 启动日志：`/tmp/start-carplay.out`
+- 实时查看：`tail -f /run/thirdparty/carplay/carplayd.log`
+- 调试启动：
 
-**提示“请先移除车机蓝牙配对”**
-插线的手机如果也和车机自带蓝牙配对着，电话可能走车机蓝牙，CarPlay 里就没有声音，所以程序会先拦住。按提示在车机和手机两边都忘记对方，画面会自动进入 CarPlay。
+```sh
+sh /home/thirdparty/carplay/scripts/start-carplay.sh --debug
+```
 
-**提示“需要重新配对”**
-手机上已经没有这辆车的蓝牙配对。先在 iPhone 的蓝牙设置里忽略这辆车（如果还在列表里），再点“重新配对”。
-
-**提示“手机没有允许 CarPlay”**
-在 iPhone 的“设置 → 通用 → CarPlay 车载”里允许这辆车。列表里没有的话，重新配对一次，手机询问是否使用 CarPlay 时点允许。
-
-**车机一直搜不到 Wi-Fi**
-0.9.1 和更早版本的无线功能会造成这个问题。升级到新版后，重启一次车机。
-
-**图标打开后画面异常、没有声音或无线连不上**
-日志在内存里，**重启车机前**先打包，默认取最近 6 小时：
+收集诊断包（默认最近 6 小时，重启车机后内存日志会丢失，请先收集）：
 
 ```sh
 sh /home/thirdparty/carplay/scripts/collect-logs.sh
 ```
 
-它只读取，不改动车机，最后一行会显示压缩包的位置。包里有 CarPlay 的日志，以及原厂 Wi-Fi、蓝牙、网络和音频服务的相关记录；密钥、密码、热点名称和大部分地址会尽量隐去，但**会保留手机名称**，公开前请先看一遍。
+脚本会把 CarPlay、Wi‑Fi、蓝牙、网络与音频相关日志打包到 `/run/thirdparty/carplay/carplay-logs-*.tar.gz`，会尽量隐藏密钥、密码、热点名和大部分地址，但可能保留设备名称，公开前请先检查。
 
-需要更详细的过程时，用调试模式启动：
+### USB 镜像验流工具
+
+`qt-mirror-probe` 不随安装包分发，可在构建机上单独上传到车机的 `/run` 运行：
 
 ```sh
-sh start-carplay.sh --debug
-tail -f /run/thirdparty/carplay/carplayd.log
+scp build/qt-mirror-probe root@<车机地址>:/run/qt-mirror-probe
+ssh root@<车机地址> '/run/qt-mirror-probe --seconds 10 --debug \
+  --dump /run/qt.dump --pcm /run/qt.pcm'
 ```
 
-CarPlay 自己的日志不记录手机名称、序列号、热点名称和歌曲信息，蓝牙地址只留最后四位；通话时会记录麦克风音量，不保存录音。提交 issue 时请附上车型、固件版本、有线还是无线，以及这段日志。
+可用参数：
 
-**新版本有问题，想退回上一版**
-安装脚本会把上一版保留在 `/home/thirdparty/carplay/previous/`，把其中的 `bin/` 和 `scripts/` 复制回上一级目录，再重新启动。
+```text
+--seconds N        采集秒数（0 表示持续到 Ctrl-C）
+--pairings DIR     Lockdown 配对目录，默认 /home/thirdparty/carplay/state/pairings
+--dump FILE        AVCC 与视频访问单元转储
+--pcm FILE         手机原始 LPCM 音频转储
+--debug            详细日志
+```
+
+### 常见问题
+
+**应用菜单里没有 CarPlay**
+
+运行 `sh /home/thirdparty/carplay/scripts/start-carplay.sh --refresh-icon`。非中国区还要先调整 `webapp.json` 的 `regions`。
+
+**报错 `No usable MFi credentials`**
+
+`certificate.p7b` 与 `identity.pk8` 缺失、未配对或格式错误。
+
+**插线后没有反应**
+
+确认数据线支持数据传输，手机已解锁并点过“信任”；重新插拔一次。
+
+**提示“请先移除车机蓝牙配对”**
+
+手机同时连着车机原厂蓝牙，可能导致 CarPlay 或无线连接异常。在车机蓝牙和 iPhone 蓝牙中分别忘记对方后重试。
+
+**提示“需要重新配对”**
+
+手机已丢失蓝牙密钥；在 iPhone 蓝牙列表忽略该车（如果还在），再点“重新配对”。
+
+**提示“手机没有允许 CarPlay”**
+
+在 iPhone 的“设置 → 通用 → CarPlay 车载”里允许本车；列表中没有时重新配对一次。
+
+**车机搜不到 Wi‑Fi**
+
+0.9.1 及更早版本的无线实现可能导致此问题；升级后重启一次车机。当前版本遇到异常可先 `sh bsa-dg-overlay.sh revert` 再重启。
+
+**无法进入或退出有线投屏**
+
+确认车辆处于 P 挡、手机已解锁并连接数据线；点击画面让“退出投屏”重新出现。若仍无法操作，可重启 `carplayd`（不会丢失设置和配对）。
+
+**想回到上一版**
+
+把 `/home/thirdparty/carplay/previous/bin` 和 `previous/scripts` 复制回 `/home/thirdparty/carplay/`，再运行 `start-carplay.sh`。
+
+## 已知限制
+
+- 仅在 Model 3 Intel MCU2 中国区 `2026.26.200.11` 上验证；其他地区和固件可能不兼容。
+- 挂入 R 挡时，Tesla QtCar 可能销毁 CarPlay 的 WebApp 窗口；回到 P/D 后需要手动重新点 CarPlay 图标。
+- 无线 CarPlay 的通话、Siri、休眠唤醒和复杂网络切换尚未充分验证。
+- P 挡联锁依赖 `/usr/local/bin/lv` 读取 `VAPI_shiftState` / `VAPI_gear`；车辆未上电或读取失败时可能返回未知并按允许处理，不能代替驾驶员判断。
+- iPad USB 镜像未验证。
+- 有线镜像使用私有 USB QuickTime 协议，未来 iOS 或车机固件更新可能破坏兼容。
+- 镜像音频针对暂停恢复、时钟漂移和缓冲溢出做了处理，但未覆盖所有异常网络/音频场景。
 
 ## 安全说明
 
-- 程序以 root 运行，会访问 USB、触控、音频、蓝牙和 Wi-Fi。
-- AirPlay 配对码是固定的 `3939`；Lockdown 的 TLS 连接不校验对端证书。
-- 证书、配对密钥和蓝牙密钥以明文保存在 `/home/thirdparty/carplay/`，私钥和配对文件仅 root 可读。
-- **不要**改动程序去探测车内的 Delphi USB 设备（`2996:*`）：越界的描述符请求会让车内 USB Hub 复位。也不要反复复位 USB 口，车机会弹出 USB 设备故障提示。
-
-## 从源码编译
-
-普通用户不需要这一步。程序动态链接车机自带的库，所以要在库版本匹配的 **Ubuntu 24.04 x86_64** 上编译（Windows 可以用 WSL）：FFmpeg 必须是 6.x，glibc 不能比车机的 2.41 新。用其他发行版编译出来的程序，在车上可能无法启动。
-
-```bash
-sudo apt install build-essential cmake pkg-config rsync openssh-client \
-  libssl-dev libasound2-dev libopus-dev libavcodec-dev libavutil-dev libswresample-dev \
-  libva-dev libx11-dev libxext-dev libegl-dev libgles-dev libfreetype-dev fonts-noto-cjk
-
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j"$(nproc)"
-ctest --test-dir build --output-on-failure   # 不需要证书和车机
-```
-
-然后任选一种方式安装：
-
-- `./deploy/package.sh` 生成与 Releases 相同结构的安装包，放在 `dist/`，再按上文安装。
-- `./deploy/install-to-car.sh root@<车机地址>` 直接传到车上，只传有变化的文件，支持断点续传，适合反复调试。需要 SSH 密钥登录，并把证书放在 `identity/offline-mfi/`（已被 `.gitignore` 忽略）。网络很慢时可以限速，例如 `BWLIMIT=40`（KB/s）。
-
-发布新版本：修改 `CMakeLists.txt` 里的版本号，在 [CHANGELOG.md](CHANGELOG.md) 里加上同名的一节，提交后推送标签（例如 `v0.9.2`），GitHub Actions 会自动编译、测试并发布安装包，更新日志会放进发布说明。
+- `carplayd` 以 root 运行，会访问 USB、触控、音频、蓝牙、Wi‑Fi 与图形栈。
+- AirPlay 配对码固定为 `3939`；Lockdown TLS 连接当前不校验对端证书，只应在可信车内环境使用。
+- MFi 私钥、配对密钥和蓝牙密钥保存在 `/home/thirdparty/carplay`；私钥与配对文件仅 root 可读，但**不要公开整个目录**。
+- **不要**改动程序去探测 Delphi USB 设备（`2996:*`）：越界描述符请求会让车内 USB Hub 复位。也不要反复复位 USB 口，否则车机会显示 USB 设备故障。
+- 不要将本程序暴露到公网，也不要把它用于非本人车辆或未经授权的设备。
 
 ## 目录
 
 ```text
-src/          主程序：usb、net、apple（iAP2/Lockdown）、airplay、wireless、video、audio、input、ui、tesla
-tests/        离线测试
-deploy/       打包、安装、启动、停止、图标注册和蓝牙补丁脚本
-webapp/       车机应用菜单的图标与配置
-assets/       界面图片
-third_party/  lwIP 2.2.0（只含编译所需文件）
+src/          主程序：USB、网络、iAP2/Lockdown、AirPlay、QuickTime 镜像、视频、音频、输入、UI、Tesla 集成
+deploy/       构建检查、打包、安装、启停、图标注册与蓝牙补丁脚本
+webapp/       车机应用菜单图标、配置与本地化文案
+assets/       图标、占位封面与截图
+tests/        协议、UI、媒体、无线、链路与 QuickTime 镜像离线测试
+third_party/  lwIP 2.2.0（仅保留编译所需文件）
 ```
 
-## 许可证
+## 许可证与致谢
 
-[GPL-3.0](LICENSE)。来源与致谢见 [NOTICE.md](NOTICE.md)。
+本仓库以 [GPL-3.0](LICENSE) 发布。第三方代码和许可证说明见 [NOTICE.md](NOTICE.md)。
 
-## English summary
+再次说明：本项目最初 fork 自 [DooperJ/MCU2-CarPlay](https://github.com/DooperJ/MCU2-CarPlay)，当前由 [AfeiFun](https://github.com/AfeiFun) 独立维护。CarPlay、iPhone、AirPlay、MFi 是 Apple Inc. 的商标，Tesla 是 Tesla, Inc. 的商标。
 
-A native CarPlay receiver that runs directly on the Tesla Model 3 Intel MCU2 head unit: wired by default, optional experimental wireless. No external box and no browser streaming.
+## English overview
 
-- **Requirements:** root and SSH access to the car (not covered here), your own MFi accessory certificate and private key (not included), and any computer with `ssh` and `scp` (Windows, macOS or Linux). Tested only on Chinese firmware `2026.26.200.11`; the menu icon is limited to the `CN` region in `webapp.json`.
-- **Install:** copy the package from Releases together with `certificate.p7b` and `identity.pk8` into `/tmp/carplay/` on the car, unpack it there, then run `sh MCU2-CarPlay/install.sh` and `sh /home/thirdparty/carplay/scripts/start-carplay.sh`. Run the latter again after every reboot of the head unit.
-- **Building from source** is optional and needs Ubuntu 24.04, because the program links against the libraries on the car.
-- **Wireless** relaxes the seccomp sandbox of the car's Bluetooth service at runtime. The patch is applied automatically when wireless is enabled, has no automatic rollback, and is undone by `bsa-dg-overlay.sh revert` or a reboot.
-- **Status:** unofficial 0.9.3 pre-release; fixes opening CarPlay without Premium Connectivity or Wi-Fi. No new features are planned unless I need them myself. Reports of clear bugs are welcome, and so are forks.
-- Personal experiment, not affiliated with Apple or Tesla. Use at your own risk, and only while parked.
+A native CarPlay receiver running directly on the Tesla Model 3 Intel MCU2 head unit. It started as a fork of [DooperJ/MCU2-CarPlay](https://github.com/DooperJ/MCU2-CarPlay) and is now maintained independently by [AfeiFun](https://github.com/AfeiFun).
+
+Key additions in this repository:
+
+- Full-screen (1920×1200) and right-side card layouts with saved preferences and quick-switch buttons.
+- Experimental P-gear USB QuickTime wired screen mirroring over the same cable, including 60 fps video, 48 kHz audio, portrait/landscape fitting, aspect-ratio modes, and automatic recovery after unplugging.
+- Day/night synchronization with the Tesla DataValues through AirPlay `setNightMode`.
+- Fixes for mirror audio clock drift/crackle, viewport scaling, and stuck input after disconnecting the phone.
+
+Wired CarPlay is the default; wireless CarPlay remains experimental. Root and SSH access to the head unit are required, and MFi credentials are **not** included. Build on Ubuntu 24.04 x86_64 with FFmpeg 6 and glibc 2.41, then install with `deploy/install-to-car.sh` or `deploy/package.sh`. See the Chinese sections above for full installation, usage, safety, and troubleshooting instructions.

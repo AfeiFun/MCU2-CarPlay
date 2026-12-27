@@ -705,6 +705,7 @@ int main(int argc, char** argv) {
         qcbs.on_video_config = [&](uint32_t w, uint32_t h, const Bytes& avcc) {
             if (headless || !mirror_active.load(std::memory_order_acquire)) return;
             LOGI(kTag, "USB mirror video config %ux%u (avcC=%zuB)", w, h, avcc.size());
+            if (ui) ui->set_mirror_landscape(w > h);
             video_live.store(true);
             decoder.push_config(VideoCodec::H264, avcc);
         };

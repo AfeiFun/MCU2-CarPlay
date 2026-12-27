@@ -240,7 +240,7 @@ struct VideoGlPipeline {
     }
 
     void draw(EGLDisplay edpy, int win_w, int win_h, int cur_view_area,
-              const std::shared_ptr<DecodedVideoFrame>& frame, uint64_t fgen) {
+              const std::shared_ptr<DecodedVideoFrame>& frame, uint64_t fgen, AppUi::MirrorZoom zoom) {
         static const GLfloat quad[8] = {-1.f, -1.f, 1.f, -1.f, -1.f, 1.f, 1.f, 1.f};
 
         // The maximized view area is the full 1920x1200 16:10 canvas, while the
@@ -326,8 +326,13 @@ struct VideoGlPipeline {
                 // the vertex positions, so a smaller quad would crop the picture, not shrink it.
                 glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
                 glClear(GL_COLOR_BUFFER_BIT);
-                const float scale = std::min(static_cast<float>(win_w) / static_cast<float>(tex_w),
-                                             static_cast<float>(win_h) / static_cast<float>(tex_h));
+                const float w = static_cast<float>(tex_w), h = static_cast<float>(tex_h);
+                const float fw = static_cast<float>(win_w), fh = static_cast<float>(win_h);
+                float scale = std::min(fw / w, fh / h);
+                // A viewport larger than the window crops the picture evenly on both sides.
+                if (w > h && zoom == AppUi::MirrorZoom::Fill) scale = std::max(fw / w, fh / h);
+                else if (w > h && zoom == AppUi::MirrorZoom::Video)
+                    scale = std::min(fw / std::min(w, h * 16 / 9), fh / std::min(h, w * 9 / 16));
                 const int vw = static_cast<int>(static_cast<float>(tex_w) * scale + 0.5f);
                 const int vh = static_cast<int>(static_cast<float>(tex_h) * scale + 0.5f);
                 glViewport((win_w - vw) / 2, (win_h - vh) / 2, vw, vh);
@@ -576,7 +581,7 @@ void EglRenderer::render_loop_composite() {
         }
         (void)force_upload_check;
         const bool has_video = (frame && frame->width > 0 && frame->height > 0);
-        video_gl.draw(edpy, win_w, win_h, cur_view_area, frame, fgen);
+        video_gl.draw(edpy, win_w, win_h, cur_view_area, frame, fgen, ui_.mirror_zoom());
         // Vehicle/settings overlays are laid out in full-window coordinates.
         glViewport(0, 0, win_w, win_h);
         ui_was_drawn = ui.draw(win_w, win_h, has_video, now_ms());
@@ -1177,7 +1182,7 @@ void EglRenderer::render_loop_overlay() {
         }
 
         const bool has_video = (frame && frame->width > 0 && frame->height > 0);
-        video_gl.draw(edpy, cur.w, cur.h, cur_view_area, frame, fgen);
+        video_gl.draw(edpy, cur.w, cur.h, cur_view_area, frame, fgen, ui_.mirror_zoom());
         ui.draw(cur.w, cur.h, has_video, now_ms());
         eglSwapBuffers(edpy, surf);
     }

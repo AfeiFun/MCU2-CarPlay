@@ -13,6 +13,7 @@
 namespace carplay {
 
 namespace {
+constexpr int kExitPillW = 168; // "退出投屏"
 constexpr uint64_t kConnectTimeoutMs = 45000; // "connecting" this long is shown as a failure
 constexpr uint64_t kReplugGraceMs = 10000;    // phone away this long while applying = unplugged
 constexpr uint64_t kConfirmMs = 4000;
@@ -419,7 +420,10 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
                 break;
             case Hit::QuickCard:
                 if (now < quick_until_) {
-                    if (quick_mode_ == 3) {
+                    if (quick_mode_ == 3 && x < quick_rect_.x + quick_rect_.w - kExitPillW) {
+                        mirror_zoom_ = static_cast<MirrorZoom>((static_cast<int>(mirror_zoom_.load()) + 1) % 3);
+                        quick_until_ = now + 4000;
+                    } else if (quick_mode_ == 3) {
                         mirror_on = false;
                         todo = Todo::Mirror;
                     } else if (quick_mode_ == 2) {
@@ -706,13 +710,16 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     //   mode 3 (wired mirroring):    "退出投屏" (exit mirroring and return to CarPlay)
     RectF quick_rect{};
     if (quick_mode != 0) {
-        const int bw = quick_mode == 3 ? 168 : 132;
+        const int zoom = quick_mode == 3 && mirror_landscape_.load() ? static_cast<int>(mirror_zoom_.load()) : -1;
+        const int zw = zoom >= 0 ? 118 : 0; // zoom button left of the exit button
+        const int bw = quick_mode == 3 ? kExitPillW + zw : 132;
         constexpr int bh = 60;
         const int right = win_w >= 1800 ? (win_w - 100) : (win_w - 28);
         const int bottom = win_h >= 1160 ? (win_h - 16) : (win_h - 18);
         quick_rect = {static_cast<float>(right - bw), static_cast<float>(bottom - bh),
                       static_cast<float>(bw), static_cast<float>(bh)};
-        if (!quick_drawn_ || quick_canvas_w_ != bw || quick_canvas_h_ != bh || quick_drawn_mode_ != quick_mode) {
+        if (!quick_drawn_ || quick_canvas_w_ != bw || quick_canvas_h_ != bh || quick_drawn_mode_ != quick_mode ||
+            quick_drawn_zoom_ != zoom) {
             quick_canvas_.resize(bw, bh);
             Canvas& c = quick_canvas_;
             c.reset_clip();
@@ -720,9 +727,15 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
             c.round_rect({0, 0, static_cast<float>(bw), static_cast<float>(bh)}, bh / 2.0f, kPanel.alpha(0.88f));
             c.round_rect_stroke({1, 1, bw - 2.0f, bh - 2.0f}, (bh - 2.0f) / 2.0f, 1.5f, kText.alpha(0.26f));
             if (quick_mode == 3) {
-                c.line(22, 22, 38, 38, 3.0f, kRed);
-                c.line(38, 22, 22, 38, 3.0f, kRed);
-                c.text(font_, "退出投屏", 54, 38, 22, kText, true);
+                if (zoom >= 0) {
+                    static const char* const kZoomNames[] = {"铺满", "视频", "完整"};
+                    c.round_rect_stroke({20, 20, 26, 19}, 4, 2.2f, kAccent);
+                    c.text(font_, kZoomNames[zoom], 56, 38, 22, kText, true);
+                    c.line(zw, 16, zw, bh - 16.0f, 1.5f, kText.alpha(0.26f));
+                }
+                c.line(zw + 22, 22, zw + 38, 38, 3.0f, kRed);
+                c.line(zw + 38, 22, zw + 22, 38, 3.0f, kRed);
+                c.text(font_, "退出投屏", zw + 54, 38, 22, kText, true);
             } else if (quick_mode == 2) {
                 c.round_rect_stroke({16, 17, 28, 20}, 4, 2.2f, kAccent);
                 c.line(23, 42, 37, 42, 2.5f, kText.alpha(0.85f));
@@ -737,6 +750,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
             quick_canvas_w_ = bw;
             quick_canvas_h_ = bh;
             quick_drawn_mode_ = quick_mode;
+            quick_drawn_zoom_ = zoom;
             out.quick_changed = true;
         }
         if (quick_visible) {

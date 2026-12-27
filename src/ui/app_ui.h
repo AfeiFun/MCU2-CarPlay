@@ -6,6 +6,7 @@
 #include "config/settings.h"
 #include "ui/canvas.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -102,6 +103,11 @@ public:
     void set_video_info(const std::string& codec);
     void set_in_call(bool in_call);
     void set_mirror_state(MirrorState st);
+    // How a landscape phone picture is shown: Fill covers the whole window, Video fits the 16:9 middle
+    // (phones put black bars beside a video), Whole shows everything. Portrait is always shown whole.
+    enum class MirrorZoom { Fill, Video, Whole };
+    MirrorZoom mirror_zoom() const { return mirror_zoom_.load(); }
+    void set_mirror_landscape(bool on) { mirror_landscape_.store(on); }
     void call_unanswered(); // after UiActions::connect_wireless
     void wifi_stays_off();  // after UiActions::switch_wifi_on
     void show_notice(std::string text); // for a moment, at the foot of the drawer
@@ -235,6 +241,8 @@ private:
     std::string session_codec_;
     bool in_call_ = false;
     MirrorState mirror_state_ = MirrorState::Off;
+    std::atomic<MirrorZoom> mirror_zoom_{MirrorZoom::Video};
+    std::atomic<bool> mirror_landscape_{false};
     bool applying_ = false;
     bool applying_gap_seen_ = false;
     uint64_t applying_since_ = 0;
@@ -276,6 +284,7 @@ private:
     int quick_canvas_w_ = 0, quick_canvas_h_ = 0;
     int quick_mode_ = 0; // 0 = none, 1 = fullscreen->card, 2 = card->mirror, 3 = mirror->exit
     int quick_drawn_mode_ = 0;
+    int quick_drawn_zoom_ = -1; // -1 = without the zoom button
     RectF quick_rect_; // window pixels; w = 0: not shown
     uint64_t quick_until_ = 0; // shortcut is visible until this time; hidden area still reveals it
     bool quick_full_video_ = false;

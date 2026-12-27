@@ -661,9 +661,9 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     const bool full_video = has_video && !panel_open && win_w >= 1800 && win_h >= 1160;
     RectF quick_rect{};
     if (full_video) {
-        constexpr int bw = 156, bh = 62;
+        constexpr int bw = 132, bh = 60;
         const int right = win_w - 28;
-        const int bottom = win_h - 100 - 22; // stay above Tesla's bottom controls bar
+        const int bottom = win_h - 16; // same horizontal band as the CarPlay dock, right-aligned
         quick_rect = {static_cast<float>(right - bw), static_cast<float>(bottom - bh),
                       static_cast<float>(bw), static_cast<float>(bh)};
         if (!quick_drawn_ || quick_canvas_w_ != bw || quick_canvas_h_ != bh) {
@@ -673,10 +673,10 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
             c.clear();
             c.round_rect({0, 0, static_cast<float>(bw), static_cast<float>(bh)}, bh / 2.0f, kPanel.alpha(0.88f));
             c.round_rect_stroke({1, 1, bw - 2.0f, bh - 2.0f}, (bh - 2.0f) / 2.0f, 1.5f, kText.alpha(0.26f));
-            // Two overlapping rounded cards as the shortcut icon.
-            c.round_rect_stroke({20, 17, 30, 22}, 5, 2.2f, kText.alpha(0.90f));
-            c.round_rect({28, 23, 30, 22}, 5, kAccent);
-            c.text(font_, "卡片", 70, 39, 23, kText, true);
+            // Two overlapping rounded cards as the shortcut icon, sized like a dock item.
+            c.round_rect_stroke({14, 16, 26, 20}, 5, 2.2f, kText.alpha(0.90f));
+            c.round_rect({21, 22, 26, 20}, 5, kAccent);
+            c.text(font_, "卡片", 58, 38, 22, kText, true);
             quick_drawn_ = true;
             quick_canvas_w_ = bw;
             quick_canvas_h_ = bh;

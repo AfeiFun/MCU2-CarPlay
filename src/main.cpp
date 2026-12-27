@@ -25,6 +25,7 @@
 #include <atomic>
 #include <cmath>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -140,13 +141,28 @@ int main(int argc, char** argv) {
         settings.connection = wireless_override == 1 ? ConnectionMode::PreferWired : ConnectionMode::WiredOnly;
     }
     PhoneBook phone_book(state_dir);
+    std::mutex layout_mu;
+
+    // Ask Tesla's window manager to show CarPlay as a maximized window or a right-side card.
+    // The waiting-page settings may be changed before the app window exists, so callers retry
+    // through the renderer's visible callback once CarPlay is actually on screen.
+    auto apply_window_layout = [&](bool fullscreen) {
+        std::lock_guard<std::mutex> lk(layout_mu);
+        const std::string cmd =
+            std::string("timeout 3 /usr/bin/dbus-send --system --type=method_call --print-reply --reply-timeout=2000 "
+                        "--dest=com.tesla.CenterDisplayDbus /CenterDisplayDbus "
+                        "com.tesla.CenterDisplayDbus.maximizeAppWindow string:CarPlay boolean:") +
+            (fullscreen ? "true" : "false") + " >/dev/null 2>&1";
+        const int rc = std::system(cmd.c_str());
+        LOGI(kTag, "display mode request: fullscreen=%d (dbus rc=%d)", fullscreen ? 1 : 0, rc);
+    };
 
     LOGI(kTag, "carplayd " CARPLAY_VERSION);
-    LOGI(kTag, "Starting carplayd (audio=%s wireless=%d size=%d fps=%d hevc=%d bg_render=%d media_panel=%d mic=%d panel=%d headless=%d)",
+    LOGI(kTag, "Starting carplayd (audio=%s wireless=%d size=%d fps=%d hevc=%d fullscreen=%d bg_render=%d media_panel=%d mic=%d panel=%d headless=%d)",
          audio_mode == AudioMode::Media1 ? "media1" : "media0",
          settings.connection == ConnectionMode::PreferWired ? 1 : 0,
          settings.size_level, settings.fps, settings.hevc ? 1 : 0,
-         settings.bg_render ? 1 : 0, settings.media_panel ? 1 : 0,
+         settings.fullscreen ? 1 : 0, settings.bg_render ? 1 : 0, settings.media_panel ? 1 : 0,
          use_mic ? 1 : 0, use_media_panel ? 1 : 0, headless ? 1 : 0);
 
     // 1. Load Offline MFi 3.0 credentials
@@ -211,18 +227,22 @@ int main(int argc, char** argv) {
         actions.apply = [&](const Settings& s) {
             if (!save_settings(settings_path, s)) return ApplyResult::Failed;
             bool need_reconnect = false;
+            bool layout_changed = false;
             {
                 std::lock_guard<std::mutex> lk(settings_mu);
                 need_reconnect = s.needs_reconnect(settings);
+                layout_changed = s.fullscreen != settings.fullscreen;
                 settings = s;
             }
             if (renderer) renderer->set_bg_render(s.bg_render);
             if (media_panel) media_panel->set_enabled(s.media_panel);
             arbiter.set_wireless_enabled(s.connection == ConnectionMode::PreferWired);
-            LOGI(kTag, "settings saved: wireless=%d size=%d fps=%d hevc=%d bg_render=%d media_panel=%d (reconnect=%d)",
+            if (layout_changed) apply_window_layout(s.fullscreen);
+            LOGI(kTag, "settings saved: wireless=%d size=%d fps=%d hevc=%d fullscreen=%d bg_render=%d media_panel=%d (reconnect=%d layout_changed=%d)",
                  s.connection == ConnectionMode::PreferWired ? 1 : 0,
-                 s.size_level, s.fps, s.hevc ? 1 : 0, s.bg_render ? 1 : 0, s.media_panel ? 1 : 0,
-                 need_reconnect ? 1 : 0);
+                 s.size_level, s.fps, s.hevc ? 1 : 0, s.fullscreen ? 1 : 0,
+                 s.bg_render ? 1 : 0, s.media_panel ? 1 : 0,
+                 need_reconnect ? 1 : 0, layout_changed ? 1 : 0);
             if (!need_reconnect) return ApplyResult::Applied;
             // /info is only read at session start.
             if (!wireless->current_phone_id().empty()) {
@@ -418,6 +438,16 @@ int main(int argc, char** argv) {
         renderer->set_callbacks(
             [&](int area_idx) { hub.send_view_area(area_idx); },
             [&](bool visible) {
+                if (visible) {
+                    bool fullscreen = true;
+                    {
+                        std::lock_guard<std::mutex> lk(settings_mu);
+                        fullscreen = settings.fullscreen;
+                    }
+                    const bool currently_maximized =
+                        renderer->live_state().active_view_area == kViewAreaMaximized;
+                    if (fullscreen != currently_maximized) apply_window_layout(fullscreen);
+                }
                 if (visible && session_link.load() != LinkKind::None) hub.send_force_keyframe();
                 if (visible) wireless->call_now();
                 if (!visible) ui->close_panel();

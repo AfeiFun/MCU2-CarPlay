@@ -45,7 +45,7 @@ public:
         FactoryPaired,      // the phone has to be removed from the car's own Bluetooth first
     };
     enum class Hit {
-        None, OpenSettings, Done, Connection, Size, Fps, Codec, PairWireless, ConnectWireless, SwitchWifiOn, TogglePhone,
+        None, OpenSettings, Done, Connection, Size, Layout, Fps, Codec, PairWireless, ConnectWireless, SwitchWifiOn, TogglePhone,
         ForgetWired, ForgetWireless, ForgetAll, // index = phone
         ToggleAdvanced, BgRender, MediaPanel, ToggleStatus, Apply, CloseNote
     };

@@ -408,6 +408,7 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
                 todo = Todo::Connect;
                 break;
             case Hit::Size: draft_.size_level = index; break;
+            case Hit::Layout: draft_.fullscreen = (index == 1); break;
             case Hit::Fps: draft_.fps = index; break;
             case Hit::Codec: draft_.hevc = index == 1; break;
             case Hit::ToggleAdvanced:
@@ -552,10 +553,17 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     }
     const bool settled = now - size_since_ >= kResizeSettleMs;
 
-    const float margin = std::clamp(win_h * 0.02f, 10.0f, 24.0f);
+    // A maximized Tesla app window is 1920x1200, but the top 60 px status bar and
+    // bottom 100 px controls bar overlay it. Keep the settings drawer fully inside
+    // the usable 1920x1040 area so its footer and Apply button stay tappable.
+    const bool full_frame = win_w >= 1800 && win_h >= 1160;
+    const float top_inset = full_frame ? 60.0f : 0.0f;
+    const float bottom_inset = full_frame ? 100.0f : 0.0f;
+    const float usable_h = std::max(1.0f, static_cast<float>(win_h) - top_inset - bottom_inset);
+    const float margin = std::clamp(usable_h * 0.02f, 10.0f, 24.0f);
     const int panel_w = static_cast<int>(std::min(std::clamp(win_w * 0.42f, 480.0f, 560.0f),
                                                   win_w - 2 * margin));
-    const int panel_h = static_cast<int>(win_h - 2 * margin);
+    const int panel_h = static_cast<int>(usable_h - 2 * margin);
 
     PageView page;
     PanelView panel;
@@ -612,7 +620,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
             out.alert_changed = true;
         }
         out.alert = &alert_canvas_;
-        out.alert_rect = {std::round((win_w - alert_canvas_.width()) / 2.0f), std::round(margin * 1.5f),
+        out.alert_rect = {std::round((win_w - alert_canvas_.width()) / 2.0f), std::round(top_inset + margin * 1.5f),
                           static_cast<float>(alert_canvas_.width()), static_cast<float>(alert_canvas_.height())};
     } else if (!drawn_alert_.empty()) {
         drawn_alert_.clear();
@@ -687,7 +695,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     const float e = ease_out(panel_pos_);
     out.dim = 0.45f * e;
     out.panel = &panel_canvas_;
-    out.panel_rect = {std::round(win_w - (panel_canvas_.width() + margin) * e), std::round(margin),
+    out.panel_rect = {std::round(win_w - (panel_canvas_.width() + margin) * e), std::round(top_inset + margin),
                       static_cast<float>(panel_canvas_.width()), static_cast<float>(panel_canvas_.height())};
     std::lock_guard<std::mutex> lk(mu_);
     panel_rect_ = out.panel_rect;
@@ -1207,6 +1215,11 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
         }
         y += (112 + 24) * u;
     }
+
+    section("显示模式");
+    pair(pad, inner, false, Hit::Layout, {1, 0}, v.draft.fullscreen,
+         {"全屏", "卡片"}, {"最大化显示", "右侧卡片"});
+    y += 24 * u;
 
     const auto fold_card = [&](const char* title, bool open, float open_h, const std::string& summary,
                                const Color& summary_color, Hit id) {

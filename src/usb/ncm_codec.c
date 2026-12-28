@@ -13,7 +13,7 @@ static inline void write_le16(uint8_t *p, uint16_t v) {
     p[1] = (uint8_t)((v >> 8) & 0xffu);
 }
 
-int parse_carplay_descriptors(const uint8_t *raw, size_t len, carplay_usb_layout_t *out) {
+static void parse_layout(const uint8_t *raw, size_t len, int want_config, carplay_usb_layout_t *out) {
     memset(out, 0, sizeof(*out));
     int config = -1;
     int cur_if = -1;
@@ -38,7 +38,7 @@ int parse_carplay_descriptors(const uint8_t *raw, size_t len, carplay_usb_layout
             config = d[5];
             in_ncm = 0;
             cur_if = -1;
-        } else if (config == CARPLAY_CONFIGURATION && dtype == 4 && dlen >= 9) {
+        } else if (config == want_config && dtype == 4 && dlen >= 9) {
             cur_if = d[2];
             cur_alt = d[3];
             cur_cls = d[5];
@@ -54,14 +54,14 @@ int parse_carplay_descriptors(const uint8_t *raw, size_t len, carplay_usb_layout
                 out->mux_if = (uint8_t)cur_if;
                 out->has_mux = 1;
             }
-        } else if (config == CARPLAY_CONFIGURATION && dtype == 0x24 && in_ncm && dlen >= 4) {
+        } else if (config == want_config && dtype == 0x24 && in_ncm && dlen >= 4) {
             if (d[2] == 0x06 && dlen >= 5) {
                 cur_ncm.data_if = d[4];
                 has_data_if = 1;
             } else if (d[2] == 0x0f && dlen >= 4) {
                 cur_ncm.mac_str_idx = d[3];
             }
-        } else if (config == CARPLAY_CONFIGURATION && dtype == 5 && dlen >= 7) {
+        } else if (config == want_config && dtype == 5 && dlen >= 7) {
             uint8_t ep = d[2];
             uint8_t attr = d[3] & 0x03u;
             if (cur_cls == 0xff && cur_sub == 0xfe && out->has_mux && cur_if == out->mux_if && attr == 2) {
@@ -90,10 +90,34 @@ int parse_carplay_descriptors(const uint8_t *raw, size_t len, carplay_usb_layout
         off += dlen;
     }
 
+}
+
+int parse_carplay_descriptors(const uint8_t *raw, size_t len, carplay_usb_layout_t *out) {
+    parse_layout(raw, len, CARPLAY_CONFIGURATION, out);
     if (!out->has_mux || !out->mux_in_ep || !out->mux_out_ep || out->ncm_count == 0) {
         return -1;
     }
     return 0;
+}
+
+int parse_mac_descriptors(const uint8_t *raw, size_t len, ncm_function_t *out, uint8_t *config) {
+    /* The first configuration that has an NCM function; its first function is the public one ("en"). */
+    size_t off = 0;
+    while (off + 2 <= len) {
+        uint8_t dlen = raw[off];
+        if (dlen < 2 || off + dlen > len) break;
+        if (raw[off + 1] == 2 && dlen >= 6) {
+            carplay_usb_layout_t layout;
+            parse_layout(raw, len, raw[off + 5], &layout);
+            if (layout.ncm_count > 0) {
+                *out = layout.ncm[0];
+                *config = raw[off + 5];
+                return 0;
+            }
+        }
+        off += dlen;
+    }
+    return -1;
 }
 
 int ntb16_parse(const uint8_t *block, size_t len, ntb_frame_cb cb, void *ctx) {

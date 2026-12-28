@@ -351,6 +351,7 @@ struct Harness {
     int connects = 0;
     std::function<void()> wifi_on;
     std::function<void()> during_apply;
+    std::vector<bool> mirror;
     AppUi ui;
 
     Harness(int w_, int h_)
@@ -364,7 +365,7 @@ struct Harness {
                   [this](bool on) { pairing.push_back(on); },
                   [this] { ++connects; },
                   [this] { if (wifi_on) wifi_on(); },
-                  nullptr}) {}
+                  [this](bool on) { mirror.push_back(on); }}) {}
 
     AppUi::Frame settle() { // long enough for the slide and the resize delay
         for (int i = 0; i < 20; ++i) { t += 30; ui.prepare(w, h, video, t); }
@@ -1025,6 +1026,66 @@ void test_ui_language() {
     std::printf("[PASS] test_ui_language\n");
 }
 
+// Mirroring mode with an iPhone's picture, and with the car as a Mac's display.
+void test_mirroring() {
+    using State = AppUi::MirrorState;
+    Harness x(1920, 1200);
+    x.settle();
+    CHECK(x.find(Hit::ToggleMirror, 1).w > 0);
+    x.tap(Hit::ToggleMirror, 1);
+    CHECK(x.mirror == std::vector<bool>{true});
+    x.ui.set_mirror_state(State::WaitingUsb);
+    CHECK(x.settle().page_kind == AppUi::Page::MirrorWaiting);
+    save_shot("mirror-waiting", x.settle(), x.w, x.h);
+
+    // An iPhone: its picture takes no touches, all of them are ours; the chosen zoom applies.
+    x.ui.set_mirror_state(State::Streaming);
+    x.ui.set_mirror_landscape(true);
+    x.video = true;
+    x.settle();
+    CHECK(x.ui.wants_touch() && x.ui.mirror_zoom() == AppUi::MirrorZoom::Video);
+
+    // A Mac: always shown whole, and touches are for the Mac...
+    x.video = false;
+    x.ui.set_mirror_landscape(false);
+    x.ui.set_mirror_mac(true);
+    x.ui.set_mirror_state(State::Connecting);
+    CHECK(x.settle().page_kind == AppUi::Page::MirrorConnecting);
+    CHECK(x.ui.wants_touch());
+    save_shot("mirror-mac-connecting", x.settle(), x.w, x.h);
+    x.ui.set_mirror_state(State::Streaming);
+    x.video = true;
+    x.t = now_ms();
+    AppUi::Frame f = x.ui.prepare(x.w, x.h, true, x.t);
+    CHECK(f.quick != nullptr); // the exit button shows itself at first
+    CHECK(!x.ui.wants_touch() && x.ui.mirror_zoom() == AppUi::MirrorZoom::Whole);
+    CHECK(!x.ui.on_note(x.contact(960, 600, true)));
+
+    // ...except in the corner with the exit button: hidden, the first tap brings it back, the next one leaves.
+    const RectF exit = f.quick_rect;
+    CHECK(x.ui.on_note(x.contact(exit.cx(), exit.cy(), true)));
+    f = x.ui.prepare(x.w, x.h, true, x.t + 5000);
+    CHECK(f.quick == nullptr);
+    CHECK(x.ui.on_note(x.contact(exit.cx(), exit.cy(), true)));
+    // A finger that slides out of the corner does nothing.
+    x.ui.on_touch({x.contact(exit.cx(), exit.cy(), true)});
+    x.ui.on_touch({x.contact(700, 500, true)});
+    x.ui.on_touch({x.contact(700, 500, false)});
+    CHECK(x.mirror.size() == 1);
+    const auto tap_exit = [&] {
+        x.ui.on_touch({x.contact(exit.cx(), exit.cy(), true)});
+        x.ui.on_touch({x.contact(exit.cx(), exit.cy(), false)});
+    };
+    tap_exit();
+    if (x.mirror.size() == 1) tap_exit();
+    CHECK(x.mirror.size() == 2 && !x.mirror.back());
+
+    x.ui.set_mirror_mac(false);
+    x.ui.set_mirror_state(State::Off);
+    CHECK(x.ui.mirror_zoom() == AppUi::MirrorZoom::Video);
+    std::printf("[PASS] test_mirroring\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1041,6 +1102,7 @@ int main(int argc, char** argv) {
     test_short_lived_messages();
     test_connection_mode();
     test_ui_language();
+    test_mirroring();
     test_alert();
     test_slow_wifi_note();
     test_switch_wifi_on();

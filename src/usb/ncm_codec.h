@@ -34,6 +34,10 @@ typedef void (*ntb_frame_cb)(const uint8_t *frame, size_t len, void *ctx);
 /* Parse raw sysfs USB descriptors for CarPlay configuration (6): USBMUX + CDC NCM functions. */
 int parse_carplay_descriptors(const uint8_t *raw, size_t len, carplay_usb_layout_t *out);
 
+/* An Apple silicon Mac in USB device mode (05ac:190x) offers two CDC NCM functions and nothing else: the
+ * first is its public network interface, the second a private one. Neither has a status endpoint. */
+int parse_mac_descriptors(const uint8_t *raw, size_t len, ncm_function_t *out, uint8_t *config);
+
 /* Iterate Ethernet frames contained in an NTB16 transfer block. Returns number of frames emitted. */
 int ntb16_parse(const uint8_t *block, size_t len, ntb_frame_cb cb, void *ctx);
 

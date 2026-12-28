@@ -66,6 +66,12 @@ A native CarPlay receiver running directly on a Tesla Intel MCU2 head unit. An i
 
 > **The gear interlock is not an absolute guarantee**: the code only blocks entry when a non-P gear is explicitly detected and exits when it reads that the vehicle has left P gear. If the vehicle is not powered or gear state cannot be read, it falls back to the older permissive behavior. **Exit mirroring manually before driving; do not rely on the automatic interlock.**
 
+### Mac as an extra display (experimental)
+
+- The head unit can act as an extended display for an Apple silicon Mac: one data cable to the car's USB port and the CarDisplay menu bar app on the Mac. No capture card needed.
+- Three text sizes, touch control of the Mac, and optional sound in the car. Without a cable it can connect over Tailscale.
+- Shares the "Mirror" entry and the P-gear restriction with iPhone mirroring. See [Using the car as a Mac display](#using-the-car-as-a-mac-display-experimental).
+
 ### Day/night and media integration
 
 - Reads the head unit's `VAPI_isNighttime` read-only DataValue, falling back to `LOC_solarAngleDayMode` / `GUI_displayMode`, and synchronizes CarPlay dark mode through AirPlay `setNightMode`.
@@ -284,6 +290,30 @@ Exit and disconnect behavior:
 
 Single-iPhone mirroring, portrait/landscape switching, pause/resume audio, and unplug recovery have been verified. **iPad mirroring has not been verified**, and the audio clock may still drift under extreme stalls; use `qt-mirror-probe` to capture data for diagnosis if problems occur.
 
+### Using the car as a Mac display (experimental)
+
+> The connection over Tailscale and hardware decoding have been verified in one car. **It has not been verified with a real cable**, nor has the picture been seen on the center screen.
+
+You need an Apple silicon Mac (macOS 14 or later), the full Xcode, and a USB-A to USB-C **data** cable.
+
+1. Install a `carplayd` that includes this feature on the head unit.
+2. Build and install CarDisplay on the Mac:
+
+```sh
+mac/build.sh              # installs to /Applications; pass another folder if you like
+open /Applications/CarDisplay.app
+```
+
+3. Allow Screen Recording when asked, and Accessibility if you want to control the Mac by touch. Without a fixed signing certificate you have to allow them again after every build; set `SIGN_IDENTITY` to use one.
+4. With the vehicle in P gear, connect the Mac to the car's USB port and open "Mirror" on the head unit. Whichever of the iPhone and the Mac connects first is shown.
+5. The car appears as a display named Tesla. Arrange it in the macOS Displays settings.
+
+Text size, sound, and touch are in the menu bar icon. Touch gestures: tap, double tap, drag, long press for a right click, and two fingers to scroll. If the menu says "USB network is up but has no address", choose "Repair USB Network…".
+
+To leave, tap "Exit mirroring" in the bottom-right corner of the car's screen or disconnect from the Mac's menu. Unplugging returns to CarPlay after about 3 seconds, and leaving P gear also ends the session.
+
+**Without a cable**: sign the head unit and the Mac in to the same Tailscale account and enter the car's `100.x.y.z` address under "Connect over Tailscale…" (not its name: proxy apps on the Mac may resolve it wrongly). The head unit only listens on its loopback address and opens no port to Wi-Fi or cellular, but **any device in the tailnet that may reach the car can connect**.
+
 ### Day/night mode synchronization
 
 After startup, `carplayd` polls read-only head-unit DataValues about every 1.5 seconds:
@@ -371,6 +401,14 @@ Available options:
 --debug            Verbose logging
 ```
 
+### Mac display stream diagnostic tool
+
+`mac-display-probe` receives the picture from CarDisplay and reports frame rate and gaps. It is not included in the installation package either. With `--cable` it tests the cable in the car; leave mirroring in `carplayd` first:
+
+```sh
+ssh root@<head-unit-address> '/run/mac-display-probe --cable --seconds 15'
+```
+
 ### Common issues
 
 **There is no CarPlay in the app launcher**
@@ -416,6 +454,7 @@ Copy `/home/thirdparty/carplay/previous/bin` and `previous/scripts` back to `/ho
 - Wireless CarPlay calls, Siri, sleep/wake, and complex network switching have not been thoroughly verified.
 - The P-gear interlock depends on `/usr/local/bin/lv` reading `VAPI_shiftState` / `VAPI_gear`. If the vehicle is not powered or the read fails, it may return unknown and allow mirroring; it cannot replace driver judgment.
 - iPad USB mirroring has not been verified.
+- The cable connection of the Mac display has not been verified in a car. Through a Tailscale relay the delay is about 0.5 seconds, good for static content only. Apple silicon only. It relies on a private macOS virtual display interface that system updates may break. Copy-protected video shows as black.
 - Wired mirroring uses a private USB QuickTime protocol; future iOS or head-unit firmware updates may break compatibility.
 - Mirroring audio handling covers pause/resume, clock drift, and buffer overflow, but not every exceptional network/audio scenario.
 
@@ -431,6 +470,7 @@ Copy `/home/thirdparty/carplay/previous/bin` and `previous/scripts` back to `/ho
 
 ```text
 src/          Main program: USB, networking, iAP2/Lockdown, AirPlay, QuickTime mirroring, video, audio, input, UI, Tesla integration
+mac/          CarDisplay, the menu bar app for using the car as a Mac display (Swift)
 deploy/       Build checks, packaging, installation, start/stop, icon registration, and Bluetooth patch scripts
 webapp/       Head-unit launcher icon, configuration, and localized strings
 assets/       Icons, placeholder covers, and screenshots

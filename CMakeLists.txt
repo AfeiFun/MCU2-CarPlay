@@ -84,6 +84,7 @@ add_library(carplay_core STATIC
     src/common/plist_xml.cpp
     src/common/tlv8.cpp
     src/usb/ncm_codec.c
+    src/usb/usbfs_util.cpp
     src/usb/usb_host.cpp
     src/usb/qt_mirror_client.cpp
     src/net/lwip_stack.cpp
@@ -104,6 +105,9 @@ add_library(carplay_core STATIC
     src/airplay/iap_tunnel.cpp
     src/airplay/airplay_session.cpp
     src/app/session_hub.cpp
+    src/mac/mac_usb_link.cpp
+    src/mac/mac_display_server.cpp
+    src/mac/mac_display.cpp
     src/audio/audio_mixer.cpp
     src/audio/aac_decoder.cpp
     src/config/settings.cpp
@@ -221,12 +225,26 @@ add_executable(qt-mirror-probe
 target_link_libraries(qt-mirror-probe PRIVATE carplay_core)
 target_compile_options(qt-mirror-probe PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 
+# --- Plays the car for the Mac app: receives its display, checks it and decodes it to a picture ---
+add_executable(mac-display-probe
+    src/tools/mac_display_probe.cpp
+)
+target_include_directories(mac-display-probe PRIVATE ${AVCODEC_INCLUDE_DIRS} ${AVUTIL_INCLUDE_DIRS})
+target_link_libraries(mac-display-probe PRIVATE carplay_core)
+target_compile_options(mac-display-probe PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+
 # --- Offline unit tests (ctest) ---
 add_executable(test_qt_mirror
     tests/test_qt_mirror.cpp
 )
 target_link_libraries(test_qt_mirror PRIVATE carplay_core)
 target_compile_options(test_qt_mirror PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
+
+add_executable(test_mac_display
+    tests/test_mac_display.cpp
+)
+target_link_libraries(test_mac_display PRIVATE carplay_core)
+target_compile_options(test_mac_display PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter)
 
 add_executable(test_protocol
     tests/test_protocol.cpp
@@ -266,6 +284,6 @@ target_compile_definitions(test_links PRIVATE FAKE_BSA="$<TARGET_FILE:fake_bsa>"
 add_dependencies(test_links fake_bsa)
 
 enable_testing()
-foreach(t protocol ui media wireless links qt_mirror)
+foreach(t protocol ui media wireless links qt_mirror mac_display)
     add_test(NAME ${t} COMMAND test_${t})
 endforeach()

@@ -1,5 +1,6 @@
 #include "usb/usb_host.h"
 #include "common/log.h"
+#include "usb/usbfs_util.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -28,29 +29,6 @@ constexpr uint64_t kNcmOutTimeoutMs = 200;
 constexpr uint64_t kUsbmuxOutTimeoutMs = 5000;
 constexpr int kMacTableSize = 32;
 
-bool read_text_file(const std::string& path, std::string& out) {
-    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    char buf[256];
-    ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
-    ::close(fd);
-    if (n <= 0) return false;
-    buf[n] = '\0';
-    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ' || buf[n - 1] == '\t')) {
-        buf[--n] = '\0';
-    }
-    out.assign(buf, static_cast<size_t>(n));
-    return true;
-}
-
-bool write_text_file(const std::string& path, const std::string& val) {
-    int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    ssize_t n = ::write(fd, val.data(), val.size());
-    ::close(fd);
-    return n == static_cast<ssize_t>(val.size());
-}
-
 bool find_iphone_sysfs(std::string& out_dev) {
     DIR* dir = ::opendir("/sys/bus/usb/devices");
     if (!dir) return false;
@@ -71,60 +49,6 @@ bool find_iphone_sysfs(std::string& out_dev) {
         }
     }
     ::closedir(dir);
-    return false;
-}
-
-bool resolve_usb_dev_node(const std::string& dev_name, std::string& out_node) {
-    std::string base = "/sys/bus/usb/devices/" + dev_name;
-    std::string bus, dev;
-    if (!read_text_file(base + "/busnum", bus) || !read_text_file(base + "/devnum", dev)) {
-        return false;
-    }
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "/dev/bus/usb/%03d/%03d",
-                  std::atoi(bus.c_str()), std::atoi(dev.c_str()));
-    out_node = buf;
-    return true;
-}
-
-int usb_control_in(int fd, uint8_t req_type, uint8_t req, uint16_t val, uint16_t idx,
-                   void* data, uint16_t len, unsigned int timeout_ms) {
-    struct usbdevfs_ctrltransfer ctrl {};
-    ctrl.bRequestType = req_type;
-    ctrl.bRequest = req;
-    ctrl.wValue = val;
-    ctrl.wIndex = idx;
-    ctrl.wLength = len;
-    ctrl.timeout = timeout_ms;
-    ctrl.data = data;
-    return ::ioctl(fd, USBDEVFS_CONTROL, &ctrl);
-}
-
-void unbind_interface_driver(const std::string& dev_name, uint8_t ifnum) {
-    char intf[160];
-    std::snprintf(intf, sizeof(intf), "%s:%u.%u", dev_name.c_str(), CARPLAY_CONFIGURATION, ifnum);
-    std::string drv = "/sys/bus/usb/devices/" + std::string(intf) + "/driver/unbind";
-    write_text_file(drv, intf);
-}
-
-bool claim_interface_retry(int usb_fd, const std::string& dev_name, uint8_t ifnum) {
-    for (int attempt = 0; attempt < 5; ++attempt) {
-        struct usbdevfs_disconnect_claim dc {};
-        dc.interface = ifnum;
-        dc.flags = 0;
-        if (::ioctl(usb_fd, USBDEVFS_DISCONNECT_CLAIM, &dc) == 0) return true;
-        if (errno == ENOTTY || errno == EINVAL) {
-            unsigned int uif = ifnum;
-            struct usbdevfs_ioctl dio {};
-            dio.ifno = ifnum;
-            dio.ioctl_code = USBDEVFS_DISCONNECT;
-            dio.data = nullptr;
-            ::ioctl(usb_fd, USBDEVFS_IOCTL, &dio);
-            if (::ioctl(usb_fd, USBDEVFS_CLAIMINTERFACE, &uif) == 0) return true;
-        }
-        unbind_interface_driver(dev_name, ifnum);
-        ::usleep(100000);
-    }
     return false;
 }
 
@@ -152,14 +76,14 @@ bool switch_carplay_configuration(std::string& dev_name, const std::atomic<bool>
             return false;
         }
         uint8_t ans[4] = {0};
-        int rc = usb_control_in(fd, 0xC0, 0x52, 0, 4, ans, 1, 1000);
+        int rc = usb_control(fd, 0xC0, 0x52, 0, 4, ans, 1, 1000);
         ::close(fd);
         LOGI(kTag, "sent Apple CarPlay switch (0xC0/0x52 wIndex=4): rc=%d", rc);
         if (rc < 0) {
             LOGW(kTag, "0xC0/0x52 returned error (%s); trying 0x40/0x52 fallback", std::strerror(errno));
             fd = ::open(node.c_str(), O_RDWR | O_CLOEXEC);
             if (fd >= 0) {
-                rc = usb_control_in(fd, 0x40, 0x52, 0, 4, nullptr, 0, 1000);
+                rc = usb_control(fd, 0x40, 0x52, 0, 4, nullptr, 0, 1000);
                 ::close(fd);
                 LOGI(kTag, "fallback 0x40/0x52 rc=%d", rc);
             }
@@ -445,8 +369,8 @@ bool UsbHost::run_device_session(std::string& dev_name) {
          layout.ncm_count, layout.ncm[0].control_if, layout.ncm[0].data_if);
 
     for (int i = 0; i < layout.ncm_count; ++i) {
-        unbind_interface_driver(dev_name, layout.ncm[i].control_if);
-        unbind_interface_driver(dev_name, layout.ncm[i].data_if);
+        unbind_interface_driver(dev_name, CARPLAY_CONFIGURATION, layout.ncm[i].control_if);
+        unbind_interface_driver(dev_name, CARPLAY_CONFIGURATION, layout.ncm[i].data_if);
     }
 
     std::string node;
@@ -468,14 +392,14 @@ bool UsbHost::run_device_session(std::string& dev_name) {
         ::close(usb_fd);
     };
 
-    if (!claim_interface_retry(usb_fd, dev_name, layout.mux_if)) {
+    if (!claim_interface_retry(usb_fd, dev_name, CARPLAY_CONFIGURATION, layout.mux_if)) {
         LOGE(kTag, "claim USBMUX interface %u failed: %s", layout.mux_if, std::strerror(errno));
         cleanup_fd();
         return false;
     }
     for (int i = 0; i < layout.ncm_count; ++i) {
-        if (!claim_interface_retry(usb_fd, dev_name, layout.ncm[i].control_if) ||
-            !claim_interface_retry(usb_fd, dev_name, layout.ncm[i].data_if)) {
+        if (!claim_interface_retry(usb_fd, dev_name, CARPLAY_CONFIGURATION, layout.ncm[i].control_if) ||
+            !claim_interface_retry(usb_fd, dev_name, CARPLAY_CONFIGURATION, layout.ncm[i].data_if)) {
             LOGE(kTag, "claim NCM interface (%u,%u) failed: %s",
                  layout.ncm[i].control_if, layout.ncm[i].data_if, std::strerror(errno));
             cleanup_fd();
@@ -495,7 +419,7 @@ bool UsbHost::run_device_session(std::string& dev_name) {
     // Read NCM MAC string descriptor (using exact index from NCM functional descriptor!)
     uint8_t mac_desc[255] = {0};
     char mac_str[18] = {0};
-    int mac_rc = usb_control_in(usb_fd, 0x80, 0x06,
+    int mac_rc = usb_control(usb_fd, 0x80, 0x06,
                                 static_cast<uint16_t>(0x0300u | layout.ncm[0].mac_str_idx),
                                 0x0409, mac_desc, sizeof(mac_desc), 1000);
     std::array<uint8_t, 6> mac_bytes = {0x02, 0x43, 0x50, 0x00, 0x00, 0x02};

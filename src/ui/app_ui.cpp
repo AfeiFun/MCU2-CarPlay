@@ -208,6 +208,11 @@ void AppUi::set_mirror_state(MirrorState st) {
     if (st != MirrorState::Off) close_locked();
 }
 
+void AppUi::set_mirror_mac(bool on) {
+    std::lock_guard<std::mutex> lk(mu_);
+    mirror_mac_ = on;
+}
+
 void AppUi::show_notice(std::string text) {
     std::lock_guard<std::mutex> lk(mu_);
     notice_ = std::move(text);
@@ -248,7 +253,8 @@ void AppUi::close_locked() {
 
 bool AppUi::wants_touch() const {
     std::lock_guard<std::mutex> lk(mu_);
-    return panel_open_ || page_visible_ || mirror_state_ != MirrorState::Off;
+    if (panel_open_ || page_visible_) return true;
+    return mirror_state_ != MirrorState::Off && !(mirror_mac_ && mirror_state_ == MirrorState::Streaming);
 }
 
 bool AppUi::on_note(const HidTouchContact& c) const {
@@ -401,7 +407,7 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
         pressed_ = Hit::None;
         const HitBox* h = find_hit_locked(x, y);
         if (!was_drag && !panel_open_ && !page_visible_ && mirror_state_ == MirrorState::Streaming &&
-            (!h || h->id != Hit::QuickCard)) {
+            !mirror_mac_ && (!h || h->id != Hit::QuickCard)) {
             // Tapping anywhere on the mirrored phone video toggles the exit button overlay.
             const uint64_t now = now_ms();
             quick_until_ = (now < quick_until_) ? 0 : (now + 4000);
@@ -597,6 +603,7 @@ AppUi::PanelView AppUi::panel_view_locked(int w, int h, uint64_t now) const {
     v.session = session_link_;
     v.can_apply = draft_ != saved_ && (!in_call_ || !interrupts_locked());
     v.mirror_on = mirror_state_ != MirrorState::Off;
+    v.mirror_mac = mirror_mac_;
     v.hint = hint_locked(now);
     const bool en = draft_.english;
     const char* connection_state = session_active_ ? tr(en, "已连接", "Connected")
@@ -684,6 +691,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
         page.h = win_h;
         page.english = saved_.english;
         page.page = current_page_locked(now);
+        page.mirror_mac = page.page == Page::MirrorConnecting && mirror_mac_;
         if (page.page == Page::WirelessPairing) page.pairing = wireless_;
         page.calling = page.page == Page::WaitingAny && calling_ && now < calling_until_;
         if (page.page == Page::WirelessUnavailable) {
@@ -1133,17 +1141,21 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
             break;
         }
         case Page::MirrorWaiting:
-            title = tr(en, "有线屏幕镜像（仅 P 挡）", "Wired mirroring (P)");
-            detail = tr(en, "用数据线连接 iPhone，即可 60 帧全屏镜像手机画面与声音",
-                        "Connect your iPhone by cable for 60 fps full-screen mirroring with sound.");
+            title = tr(en, "有线投屏（仅 P 挡）", "Wired mirroring (P)");
+            detail = tr(en, "用数据线连接 iPhone 即可全屏镜像；连接 Mac 并打开 CarDisplay，车机就是它的副屏",
+                        "Connect an iPhone by cable to mirror it, or a Mac running CarDisplay to use this screen as its display.");
             action = tr(en, "返回 CarPlay", "Back to CarPlay");
             action_index = 0;
             action_id = Hit::ToggleMirror;
             break;
         case Page::MirrorConnecting:
-            title = tr(en, "正在启动有线屏幕镜像", "Starting mirroring");
-            detail = tr(en, "正在握手并拉取 60 帧音视频流，请保持手机解锁、不要拔线",
-                        "Negotiating a 60 fps audio/video stream. Keep the iPhone unlocked and connected.");
+            title = v.mirror_mac ? tr(en, "已连上 Mac，正在等待画面", "Mac connected")
+                                 : tr(en, "正在启动有线屏幕镜像", "Starting mirroring");
+            detail = v.mirror_mac
+                         ? tr(en, "首次使用时，请在 Mac 上允许 CarDisplay 录制屏幕",
+                              "Waiting for its picture. The first time, allow CarDisplay to record the screen on the Mac.")
+                         : tr(en, "正在握手并拉取 60 帧音视频流，请保持手机解锁、不要拔线",
+                              "Negotiating a 60 fps audio/video stream. Keep the iPhone unlocked and connected.");
             action = tr(en, "退出镜像", "Exit mirroring");
             action_index = 0;
             action_id = Hit::ToggleMirror;
@@ -1510,8 +1522,9 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
         }
         c.text(font_, v.mirror_on ? tr(en, "退出", "Stop") : tr(en, "开启", "Start"), mb.cx(), mb.cy() + 8 * u, 22 * u, kText, true,
                Canvas::Align::Center);
-        c.text(font_, v.mirror_on ? tr(en, "正在镜像手机屏幕", "Mirroring iPhone screen")
-                                  : tr(en, "P 挡全屏镜像 iPhone", "P-gear fullscreen mirror"),
+        c.text(font_, v.mirror_on ? (v.mirror_mac ? tr(en, "正在作为 Mac 副屏", "Display for your Mac")
+                                                 : tr(en, "正在镜像手机屏幕", "Mirroring iPhone screen"))
+                                  : tr(en, "P 挡投屏 iPhone 或 Mac", "iPhone or Mac, in Park"),
                r.x + 22 * u, r.y + 39 * u, 24 * u, kText);
         c.text(font_, v.mirror_on ? tr(en, "挂离 P 挡或点右侧按钮自动回 CarPlay", "Leaves P or tap Stop to exit")
                                   : tr(en, "60 帧有线画质 · 无需拔插数据线", "60 fps wired · No cable replug"),

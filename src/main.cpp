@@ -13,6 +13,7 @@
 #include "config/settings.h"
 #include "input/touch_input.h"
 #include "input/touch_router.h"
+#include "mac/mac_display.h"
 #include "net/lwip_stack.h"
 #include "oem_icon.h" // generated from assets/icon_settings.png
 #include "tesla/factory_bluetooth.h"
@@ -112,6 +113,7 @@ void print_usage(const char* argv0) {
         "  --no-wireless       Start with the cable only, regardless of the saved setting\n"
         "  --bt-mac MAC        Only ever connect this phone wirelessly (default: any paired one)\n"
         "  --bt-overlay PATH   bsa-dg-overlay.sh, applied before Bluetooth is first used (default: none)\n"
+        "  --mirror            Start in screen mirroring, to try it without touching the screen\n"
         "  --headless          Run without X11/EGL/touch (protocol/audio bench mode)\n"
         "  --debug             Enable verbose logging\n"
         "  --quiet             Log warnings and errors only\n",
@@ -134,6 +136,7 @@ int main(int argc, char** argv) {
     bool use_mic = true;
     bool use_media_panel = true;
     bool headless = false;
+    bool start_mirroring = false;
     int wireless_override = -1; // -1 = use the saved setting
     std::string wireless_bt_mac;
     std::string bt_overlay_script;
@@ -160,6 +163,7 @@ int main(int argc, char** argv) {
         else if (arg == "--no-wireless") wireless_override = 0;
         else if (arg == "--bt-overlay" && i + 1 < argc) bt_overlay_script = argv[++i];
         else if (arg == "--bt-mac" && i + 1 < argc) wireless_bt_mac = argv[++i];
+        else if (arg == "--mirror") start_mirroring = true;
         else if (arg == "--headless") headless = true;
         else if (arg == "--debug") set_log_level(LogLevel::Debug);
         else if (arg == "--quiet") set_log_level(LogLevel::Warn);
@@ -252,6 +256,10 @@ int main(int argc, char** argv) {
 
     UsbHost usb;
     QtMirrorClient qt_mirror;
+    std::unique_ptr<MacDisplay> mac_display; // mirroring mode serves a Mac as well, whichever comes first
+    std::atomic<bool> mac_live{false};
+    std::atomic<bool> mac_hint_shown{false};
+    std::atomic<uint64_t> mac_gone_ms{0}; // when the cable was pulled out of the Mac in use
     VehicleStateMonitor vehicle_state;
     std::atomic<bool> want_mirror_mode{false};
     std::atomic<bool> mirror_active{false};
@@ -280,6 +288,7 @@ int main(int argc, char** argv) {
     std::atomic<bool> video_live{false};
     auto show_frame = [&](std::shared_ptr<DecodedVideoFrame> frame) {
         if (frame) frame->aspect_fit = mirror_active.load(std::memory_order_acquire);
+        if (mac_live.load(std::memory_order_acquire)) mac_display->frame_shown();
         if (video_live.load()) renderer->push_frame(std::move(frame));
     };
 
@@ -354,7 +363,7 @@ int main(int argc, char** argv) {
         actions.set_usb_mirror = [&](bool on) {
             if (on) {
                 if (vehicle_state.parked_state() == 0) {
-                    if (ui) ui->show_alert(localized("请先挂入 P 挡再开启有线屏幕镜像",
+                    if (ui) ui->show_alert(localized("请先挂入 P 挡再开启投屏",
                                                      "Shift into Park before starting wired screen mirroring"));
                     return;
                 }
@@ -534,7 +543,10 @@ int main(int argc, char** argv) {
     if (!headless && renderer) {
         decoder.set_callbacks(
             show_frame,
-            [&]() { hub.send_force_keyframe(); });
+            [&]() {
+                if (mac_live.load(std::memory_order_acquire)) mac_display->request_keyframe();
+                else hub.send_force_keyframe();
+            });
         renderer->set_callbacks(
             [&](int area_idx) { hub.send_view_area(area_idx); },
             [&](bool visible) {
@@ -551,12 +563,20 @@ int main(int argc, char** argv) {
                     if (fullscreen != currently_maximized) apply_window_layout(fullscreen);
                 }
                 if (visible && session_link.load() != LinkKind::None) hub.send_force_keyframe();
+                if (visible && mac_live.load(std::memory_order_acquire)) mac_display->request_keyframe();
                 if (visible && !mirror_active.load(std::memory_order_acquire)) wireless->call_now();
                 if (!visible) ui->close_panel();
             });
         touch_router = std::make_unique<TouchRouter>(
             [&]() { return ui->wants_touch(); },
-            [&](const std::vector<HidTouchContact>& contacts) { hub.send_touch(contacts); },
+            [&](const std::vector<HidTouchContact>& contacts) {
+                if (mac_live.load(std::memory_order_acquire)) {
+                    const PixelSize va = view_area_size(renderer->live_state().active_view_area);
+                    mac_display->send_touch(contacts, va.w, va.h);
+                } else {
+                    hub.send_touch(contacts);
+                }
+            },
             [&](const std::vector<HidTouchContact>& contacts) { ui->on_touch(contacts); },
             [&](const HidTouchContact& c) { return ui->on_note(c); });
         touch = std::make_unique<TouchInput>(touch_dev, *renderer,
@@ -703,12 +723,16 @@ int main(int argc, char** argv) {
 
     wireless->start();
 
+    // While a Mac is on the screen the iPhone client is being stopped; what it still says is dropped.
+    const auto phone_mirroring = [&] {
+        return mirror_active.load(std::memory_order_acquire) && !mac_live.load(std::memory_order_acquire);
+    };
     // Configure USB QuickTime wired mirroring callbacks
     {
         QtMirrorClientCallbacks qcbs;
         qcbs.on_state = [&](const std::string& st) {
             if (!ui) return;
-            if (!mirror_active.load(std::memory_order_acquire)) return;
+            if (!phone_mirroring()) return;
             if (st == "waiting" || st == "connecting") {
                 // The last picture must not stay: it would hide the page with the way back to CarPlay.
                 video_live.store(false);
@@ -726,18 +750,18 @@ int main(int argc, char** argv) {
                                                             "Unlock your iPhone / iPad and tap “Trust”."));
         };
         qcbs.on_video_config = [&](uint32_t w, uint32_t h, const Bytes& avcc) {
-            if (headless || !mirror_active.load(std::memory_order_acquire)) return;
+            if (headless || !phone_mirroring()) return;
             LOGI(kTag, "USB mirror video config %ux%u (avcC=%zuB)", w, h, avcc.size());
             if (ui) ui->set_mirror_landscape(w > h);
             video_live.store(true);
             decoder.push_config(VideoCodec::H264, avcc);
         };
         qcbs.on_video_frame = [&](const uint8_t* data, size_t len) {
-            if (headless || !mirror_active.load(std::memory_order_acquire)) return;
+            if (headless || !phone_mirroring()) return;
             decoder.push_packet(Bytes(data, data + len));
         };
         qcbs.on_audio_config = [&](const QtAudioConfig& cfg) {
-            if (!mirror_active.load(std::memory_order_acquire)) return;
+            if (!phone_mirroring()) return;
             std::lock_guard<std::mutex> lk(mirror_audio_mu);
             mirror_audio_fmt.sample_rate = cfg.sample_rate > 0 ? static_cast<int>(cfg.sample_rate) : 48000;
             mirror_audio_fmt.channels = cfg.channels > 0 ? static_cast<int>(cfg.channels) : 2;
@@ -747,7 +771,7 @@ int main(int argc, char** argv) {
             }
         };
         qcbs.on_audio_frame = [&](const uint8_t* data, size_t len) {
-            if (!mirror_active.load(std::memory_order_acquire)) return;
+            if (!phone_mirroring()) return;
             AudioFormat fmt_copy;
             {
                 std::lock_guard<std::mutex> lk(mirror_audio_mu);
@@ -760,6 +784,68 @@ int main(int argc, char** argv) {
         };
         qt_mirror.set_callbacks(std::move(qcbs));
         qt_mirror.set_pairings_dir(pairings_dir);
+    }
+
+    // A Mac that uses the car as its display, in the same mode as the iPhone's mirroring
+    {
+        MacDisplay::Callbacks mcbs;
+        mcbs.may_start = [&] { return mirror_active.load(std::memory_order_acquire) && !qt_mirror.is_streaming(); };
+        mcbs.on_started = [&](const std::string& name) {
+            LOGI(kTag, "display of the Mac \"%s\"", name.c_str());
+            mac_gone_ms.store(0);
+            video_live.store(false);
+            decoder.reset();
+            if (ui) {
+                ui->set_mirror_landscape(false); // no zoom button
+                ui->set_mirror_mac(true);
+                ui->set_mirror_state(AppUi::MirrorState::Connecting);
+            }
+            mac_live.store(true, std::memory_order_release);
+        };
+        mcbs.on_ended = [&] {
+            mac_live.store(false, std::memory_order_release);
+            video_live.store(false);
+            if (renderer) renderer->clear_video();
+            decoder.reset();
+            if (ui) {
+                ui->set_mirror_mac(false);
+                ui->set_mirror_state(AppUi::MirrorState::WaitingUsb);
+            }
+        };
+        mcbs.on_unplugged = [&] { mac_gone_ms.store(now_ms()); };
+        mcbs.on_video_config = [&](VideoCodec codec, const Bytes& extra, int w, int h) {
+            if (headless) return;
+            LOGI(kTag, "Mac display %dx%d (%s)", w, h, codec == VideoCodec::H265 ? "H.265" : "H.264");
+            video_live.store(true);
+            decoder.push_config(codec, extra);
+            ui->set_mirror_state(AppUi::MirrorState::Streaming);
+            if (!mac_hint_shown.exchange(true)) {
+                ui->show_alert(localized("触摸屏幕可以操作 Mac；点右下角可以退出投屏",
+                                         "Touch the screen to control your Mac. Tap the bottom-right corner to exit."));
+            }
+        };
+        mcbs.on_video_frame = [&](const Bytes& nalus) {
+            if (!headless) decoder.push_packet(nalus);
+        };
+        mcbs.on_audio_started = [&](int rate, int channels) {
+            std::lock_guard<std::mutex> lk(mirror_audio_mu);
+            mirror_audio_fmt.sample_rate = rate;
+            mirror_audio_fmt.channels = channels;
+            mirror_audio_fmt.lpcm_le = true;
+            if (!mirror_audio_started.exchange(true, std::memory_order_acq_rel)) audio.on_audio_started(100, mirror_audio_fmt);
+        };
+        mcbs.on_audio = [&](const uint8_t* pcm, size_t len) {
+            AudioFormat fmt;
+            {
+                std::lock_guard<std::mutex> lk(mirror_audio_mu);
+                fmt = mirror_audio_fmt;
+            }
+            audio.on_audio_payload(100, fmt, pcm, len, 0);
+        };
+        mcbs.on_audio_stopped = [&] {
+            if (mirror_audio_started.exchange(false, std::memory_order_acq_rel)) audio.on_audio_stopped(100);
+        };
+        mac_display = std::make_unique<MacDisplay>(std::move(mcbs));
     }
 
     // Monitor Tesla Park gear (safety interlock for USB mirroring) and day/night mode (auto dark CarPlay)
@@ -781,6 +867,7 @@ int main(int argc, char** argv) {
         vehicle_state.start();
     }
 
+    if (start_mirroring) want_mirror_mode.store(true, std::memory_order_release); // the loop checks for Park
     LOGI(kTag, "carplayd running (press Ctrl-C or SIGTERM to stop cleanly)");
 
     // Watches over calls: is there a microphone signal, and does the car's own hands-free have the call?
@@ -794,7 +881,7 @@ int main(int argc, char** argv) {
         if (want_m && !cur_m) {
             if (vehicle_state.parked_state() == 0) {
                 want_mirror_mode.store(false, std::memory_order_release);
-                if (ui) ui->show_alert(localized("请先挂入 P 挡再开启有线屏幕镜像",
+                if (ui) ui->show_alert(localized("请先挂入 P 挡再开启投屏",
                                                  "Shift into Park before starting wired screen mirroring"));
             } else {
                 LOGI(kTag, "switching to P-gear USB QuickTime wired screen mirroring...");
@@ -802,16 +889,25 @@ int main(int argc, char** argv) {
                 if (ui) ui->set_mirror_state(AppUi::MirrorState::WaitingUsb);
                 arbiter.set_wireless_enabled(false);
                 usb.set_paused(true);
-                usb.wait_idle(2500);
+                const bool usb_idle = usb.wait_idle(2500);
                 wireless->wait_closed(1500);
                 video_live.store(false);
                 if (renderer) renderer->clear_video();
                 decoder.reset();
                 if (!headless) apply_window_layout(true);
                 qt_mirror.start(1920, 1200);
+                mac_gone_ms.store(0);
+                MacDisplayMode mode;
+                {
+                    std::lock_guard<std::mutex> lk(settings_mu);
+                    mode.fps = settings.fps;
+                }
+                if (usb_idle) mac_display->start(mode);
+                else LOGW(kTag, "wired CarPlay has not let go of USB; mirroring serves an iPhone only");
             }
         } else if (!want_m && cur_m) {
             LOGI(kTag, "exiting USB QuickTime wired screen mirroring, returning to CarPlay...");
+            mac_display->stop();
             qt_mirror.stop();
             mirror_active.store(false, std::memory_order_release);
             if (mirror_audio_started.exchange(false, std::memory_order_acq_rel)) {
@@ -833,6 +929,18 @@ int main(int argc, char** argv) {
             usb.set_paused(false);
             if (mirror_auto_exit_alert.exchange(false, std::memory_order_acq_rel) && ui) {
                 ui->show_alert(localized("已离开 P 挡，自动退回 CarPlay", "Left Park. Returning to CarPlay."));
+            }
+        }
+        if (want_m && cur_m) {
+            // One source at a time: the iPhone client rests while a Mac is on the screen.
+            const bool mac = mac_live.load(std::memory_order_acquire);
+            if (mac && qt_mirror.is_running()) qt_mirror.stop();
+            else if (!mac && !qt_mirror.is_running()) qt_mirror.start(1920, 1200);
+            const uint64_t gone = mac_gone_ms.load();
+            if (gone != 0 && !mac && !qt_mirror.is_streaming() && now_ms() >= gone + 3000) {
+                mac_gone_ms.store(0);
+                if (ui) ui->show_alert(localized("Mac 已拔出，自动退回 CarPlay", "Mac unplugged. Returning to CarPlay."));
+                want_mirror_mode.store(false, std::memory_order_release);
             }
         }
         const uint64_t now = now_ms();
@@ -874,6 +982,7 @@ int main(int argc, char** argv) {
 
     LOGI(kTag, "Shutting down carplayd...");
     vehicle_state.stop();
+    mac_display->stop();
     qt_mirror.stop();
     wireless->request_stop(); // winds up while the rest does; waited for last
     usb.stop();

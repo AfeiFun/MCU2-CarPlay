@@ -66,6 +66,12 @@
 
 > **挡位限制不是绝对保证**：代码只在明确读到非 P 挡时阻止进入，并在读到离开 P 挡时自动退出；如果车辆未上电或读不到挡位，会按旧逻辑放行。**开车前请手动退出投屏，不要依赖自动联锁。**
 
+### Mac 副屏（实验性）
+
+- 车机可以当作 Apple 芯片 Mac 的扩展显示器：一根数据线接车机 USB 口，Mac 上运行菜单栏应用 CarDisplay，不需要采集卡。
+- 支持三档文字大小、触屏操作 Mac、声音从车机播放；没有数据线时可经 Tailscale 连接。
+- 与 iPhone 镜像共用“投屏”入口和 P 挡限制。用法见[把 Mac 当作副屏](#把-mac-当作副屏实验性)。
+
 ### 车机昼夜与媒体集成
 
 - 只读监听车机 `VAPI_isNighttime`，读不到时回退 `LOC_solarAngleDayMode` / `GUI_displayMode`，通过 AirPlay `setNightMode` 自动同步 CarPlay 深色模式。
@@ -284,6 +290,30 @@ iPhone 只接受能出示有效 MFi 配件证书并用对应私钥完成签名�
 
 已验证单台 iPhone 的镜像、横竖屏切换、暂停恢复音频和拔线退回流；**iPad 镜像尚未验证**，音频时钟在极端卡顿下仍可能漂移，遇到异常请用 `qt-mirror-probe` 抓取数据排查。
 
+### 把 Mac 当作副屏（实验性）
+
+> 已在一台车上通过 Tailscale 验证连接和硬件解码；**还没有用真实数据线验证**，也没有在中控屏上看过实际画面。
+
+需要 Apple 芯片的 Mac（macOS 14 或更高）、完整的 Xcode，以及一根 USB-A 转 USB-C **数据线**。
+
+1. 车机安装包含此功能的 `carplayd`。
+2. 在 Mac 上构建并安装 CarDisplay：
+
+```sh
+mac/build.sh              # 默认装到 /Applications，也可以传入其他目录
+open /Applications/CarDisplay.app
+```
+
+3. 按提示允许“屏幕录制”；要用触屏操作 Mac，再允许“辅助功能”。没有固定签名证书时，每次重新构建后都要重新授权，可用 `SIGN_IDENTITY` 指定证书。
+4. 车辆挂 P 挡，用数据线把 Mac 接到车机 USB 口，在车机上打开“投屏”。iPhone 和 Mac 谁先连上就显示谁。
+5. 车机会作为一台名为 Tesla 的显示器出现，可在 macOS 的“显示器”设置里调整位置。
+
+菜单栏图标里可以调整文字大小、声音和触屏。触屏手势：点击、双击、拖动，长按为右键，双指滚动。如果提示“USB 网络已接通，但系统没有分配地址”，点菜单里的“修复 USB 网络…”。
+
+退出：点车机画面右下角的“退出投屏”，或在 Mac 菜单里断开；拔线约 3 秒后自动回到 CarPlay，离开 P 挡也会自动退出。
+
+**没有数据线时**：车机和 Mac 登录同一个 Tailscale 账号，在菜单“通过 Tailscale 连接…”里填车机的 `100.x.y.z` 地址（不要填名称，Mac 上的代理软件可能会解析错）。车机只在本机回环地址监听，不对 Wi-Fi 或蜂窝网络开放端口，但**同一 tailnet 里有权访问车机的设备都能连接**。
+
 ### 昼夜模式同步
 
 `carplayd` 启动后每约 1.5 秒读取一次只读车机 DataValue：
@@ -371,6 +401,14 @@ ssh root@<车机地址> '/run/qt-mirror-probe --seconds 10 --debug \
 --debug            详细日志
 ```
 
+### Mac 副屏验流工具
+
+`mac-display-probe` 接收 CarDisplay 的画面，报告帧率和间隔，同样不随安装包分发。加 `--cable` 可在车上测试数据线，运行前先退出 `carplayd` 的投屏：
+
+```sh
+ssh root@<车机地址> '/run/mac-display-probe --cable --seconds 15'
+```
+
 ### 常见问题
 
 **应用菜单里没有 CarPlay**
@@ -416,6 +454,7 @@ ssh root@<车机地址> '/run/qt-mirror-probe --seconds 10 --debug \
 - 无线 CarPlay 的通话、Siri、休眠唤醒和复杂网络切换尚未充分验证。
 - P 挡联锁依赖 `/usr/local/bin/lv` 读取 `VAPI_shiftState` / `VAPI_gear`；车辆未上电或读取失败时可能返回未知并按允许处理，不能代替驾驶员判断。
 - iPad USB 镜像未验证。
+- Mac 副屏的数据线连接未经实车验证；经 Tailscale 中继时延迟约 0.5 秒，只适合看静态内容。仅支持 Apple 芯片；它依赖 macOS 的私有虚拟显示器接口，系统更新可能使其失效。受版权保护的视频会显示为黑屏。
 - 有线镜像使用私有 USB QuickTime 协议，未来 iOS 或车机固件更新可能破坏兼容。
 - 镜像音频针对暂停恢复、时钟漂移和缓冲溢出做了处理，但未覆盖所有异常网络/音频场景。
 
@@ -431,6 +470,7 @@ ssh root@<车机地址> '/run/qt-mirror-probe --seconds 10 --debug \
 
 ```text
 src/          主程序：USB、网络、iAP2/Lockdown、AirPlay、QuickTime 镜像、视频、音频、输入、UI、Tesla 集成
+mac/          Mac 副屏的菜单栏应用 CarDisplay（Swift）
 deploy/       构建检查、打包、安装、启停、图标注册与蓝牙补丁脚本
 webapp/       车机应用菜单图标、配置与本地化文案
 assets/       图标、占位封面与截图

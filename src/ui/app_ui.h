@@ -28,7 +28,7 @@ struct UiActions {
     std::function<void()> connect_wireless;
     // Switch the car's Wi-Fi on. wifi_stays_off() if that does not work.
     std::function<void()> switch_wifi_on;
-    // Start or stop P-gear USB QuickTime wired screen mirroring.
+    // Start or stop P-gear screen mirroring: iPhone over USB QuickTime, or a Mac's extra display.
     std::function<void(bool on)> set_usb_mirror;
 };
 
@@ -106,7 +106,9 @@ public:
     // How a landscape phone picture is shown: Fill covers the whole window, Video fits the 16:9 middle
     // (phones put black bars beside a video), Whole shows everything. Portrait is always shown whole.
     enum class MirrorZoom { Fill, Video, Whole };
-    MirrorZoom mirror_zoom() const { return mirror_zoom_.load(); }
+    MirrorZoom mirror_zoom() const { return mirror_mac_.load() ? MirrorZoom::Whole : mirror_zoom_.load(); }
+    // The picture is a Mac's extra display, not a phone: touches go to the Mac, except on the exit button.
+    void set_mirror_mac(bool on);
     void set_mirror_landscape(bool on) { mirror_landscape_.store(on); }
     void call_unanswered(); // after UiActions::connect_wireless
     void wifi_stays_off();  // after UiActions::switch_wifi_on
@@ -145,11 +147,12 @@ private:
         bool calling = false;    // WaitingAny: the user asked for it
         bool switching = false;  // WirelessUnavailable, WifiOff: so did they
         bool english = false;
+        bool mirror_mac = false; // MirrorConnecting
         bool operator==(const PageView& o) const {
             return w == o.w && h == o.h && page == o.page && pairing == o.pairing &&
                    first_time == o.first_time && notice == o.notice && phone == o.phone && car == o.car &&
                    on_cable == o.on_cable && calling == o.calling && switching == o.switching &&
-                   english == o.english && issue == o.issue;
+                   english == o.english && issue == o.issue && mirror_mac == o.mirror_mac;
         }
     };
     struct PanelView {
@@ -169,6 +172,7 @@ private:
         bool status_open = false;
         bool can_apply = false;
         bool mirror_on = false;
+        bool mirror_mac = false;
         std::string hint;
         std::vector<std::pair<std::string, std::string>> status;
         bool operator==(const PanelView& o) const {
@@ -179,7 +183,7 @@ private:
                    pressed == o.pressed && pressed_index == o.pressed_index &&
                    scroll == o.scroll && advanced_open == o.advanced_open &&
                    status_open == o.status_open && can_apply == o.can_apply &&
-                   mirror_on == o.mirror_on &&
+                   mirror_on == o.mirror_on && mirror_mac == o.mirror_mac &&
                    hint == o.hint && status == o.status;
         }
     };
@@ -246,6 +250,7 @@ private:
     MirrorState mirror_state_ = MirrorState::Off;
     std::atomic<MirrorZoom> mirror_zoom_{MirrorZoom::Video};
     std::atomic<bool> mirror_landscape_{false};
+    std::atomic<bool> mirror_mac_{false};
     bool applying_ = false;
     bool applying_gap_seen_ = false;
     uint64_t applying_since_ = 0;

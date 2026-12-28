@@ -1,5 +1,7 @@
 # MCU2-CarPlay
 
+[简体中文](README.md) | [English](README.en.md)
+
 在 Tesla Intel MCU2 车机上原生运行的 CarPlay 接收端。iPhone 通过车内 USB 直接连接，不需要外接 CarPlay 盒子，也不经过浏览器投屏；可选实验性无线 CarPlay，并支持驻车时通过同一根 USB 线进行有线屏幕镜像。
 
 > **来源说明**
@@ -447,20 +449,6 @@ third_party/  lwIP 2.2.0（仅保留编译所需文件）
 - [AfeiFun/TslaRoot](https://github.com/AfeiFun/TslaRoot)：Tesla Intel MCU2 的 U 盘 Root、RootSSH、Tailscale 远程入口与 OTA 拦截工具集。
 - [AfeiFun/MCU2-Hongguo](https://github.com/AfeiFun/MCU2-Hongguo)：Tesla Intel MCU2 原生红果短剧客户端。
 
-## English overview
+## English
 
-A native CarPlay receiver running directly on the Tesla Model 3 Intel MCU2 head unit. It started as a fork of [DooperJ/MCU2-CarPlay](https://github.com/DooperJ/MCU2-CarPlay) and is now maintained independently by [AfeiFun](https://github.com/AfeiFun).
-
-> **AI and warranty notice:** Use DeepSeek for operations involving this repository; other models may trigger safety review or false-positive blocks. This experimental project is not recommended for vehicles still under warranty, as rooting may affect warranty coverage.
-
-Key additions in this repository:
-
-- Full-screen (1920×1200) and right-side card layouts with saved preferences and quick-switch buttons.
-- Experimental P-gear USB QuickTime wired screen mirroring over the same cable, including 60 fps video, 48 kHz audio, portrait/landscape fitting, aspect-ratio modes, and automatic recovery after unplugging.
-- Day/night synchronization with the Tesla DataValues through AirPlay `setNightMode`.
-- Fixes for mirror audio clock drift/crackle, viewport scaling, and stuck input after disconnecting the phone.
-- Simplified Chinese and English UI, switchable from the settings drawer and saved to `settings.properties`.
-
-Wired CarPlay is the default; wireless CarPlay remains experimental. Root and SSH access to the head unit are required, and MFi credentials are **not** included. Build on Ubuntu 24.04 x86_64 with FFmpeg 6 and glibc 2.41, then install with `deploy/install-to-car.sh` or `deploy/package.sh`. See the Chinese sections above for full installation, usage, safety, and troubleshooting instructions.
-
-Related repositories: [AfeiFun/TslaRoot](https://github.com/AfeiFun/TslaRoot) for USB root, RootSSH, Tailscale, and OTA blocking; [AfeiFun/MCU2-Hongguo](https://github.com/AfeiFun/MCU2-Hongguo) for the native Hongguo Drama client on Tesla Intel MCU2.
+See [README.en.md](README.en.md) for the full English documentation.

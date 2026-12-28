@@ -212,6 +212,10 @@ int main(int argc, char** argv) {
         set_webapp_default_maximized(app_base + "/webapp/tesla.carplay/webapp.json", fullscreen);
         set_webapp_default_maximized("/run/thirdparty/carplay/web-apps/tesla.carplay/webapp.json", fullscreen);
     };
+    auto localized = [&](const char* zh, const char* english) {
+        std::lock_guard<std::mutex> lk(settings_mu);
+        return std::string(settings.english ? english : zh);
+    };
     sync_webapp_layout_default(settings.fullscreen);
 
     LOGI(kTag, "carplayd " CARPLAY_VERSION);
@@ -350,7 +354,8 @@ int main(int argc, char** argv) {
         actions.set_usb_mirror = [&](bool on) {
             if (on) {
                 if (vehicle_state.parked_state() == 0) {
-                    if (ui) ui->show_alert("请先挂入 P 挡再开启有线屏幕镜像");
+                    if (ui) ui->show_alert(localized("请先挂入 P 挡再开启有线屏幕镜像",
+                                                     "Shift into Park before starting wired screen mirroring"));
                     return;
                 }
                 want_mirror_mode.store(true, std::memory_order_release);
@@ -381,7 +386,7 @@ int main(int argc, char** argv) {
     AirPlayServerConfig ap_cfg;
     ap_cfg.microphone = use_mic;
     if (!headless) {
-        ap_cfg.oem_icon_label = "投屏设置";
+        ap_cfg.oem_icon_label = localized("投屏设置", "CarPlay Settings");
         ap_cfg.oem_icon_png.assign(kOemIconPng, kOemIconPng + sizeof(kOemIconPng));
     }
 
@@ -496,17 +501,24 @@ int main(int argc, char** argv) {
         };
         wh.on_pairing_done = [&](bool added) {
             refresh_phones();
-            if (ui) ui->show_notice(added ? "手机已添加，正在连接" : "没有手机完成配对，可以再试一次");
+            if (ui) {
+                ui->show_notice(added ? localized("手机已添加，正在连接", "iPhone added. Connecting…")
+                                      : localized("没有手机完成配对，可以再试一次", "No iPhone completed pairing. Try again."));
+            }
         };
         wh.in_call = [&] { return in_call.load(); };
-        wh.on_back_to_5ghz = [&] { if (ui) ui->show_alert("2.4G Wi-Fi 已断开，正在把 CarPlay 切回 5G，稍等几秒"); };
+        wh.on_back_to_5ghz = [&] {
+            if (ui) ui->show_alert(localized("2.4G Wi-Fi 已断开，正在把 CarPlay 切回 5G，稍等几秒",
+                                             "2.4 GHz Wi-Fi disconnected. Switching CarPlay back to 5 GHz…"));
+        };
         wh.on_wifi_stays_off = [&] { if (ui) ui->wifi_stays_off(); };
         wh.on_no_answer = [&] { if (ui) ui->call_unanswered(); };
         wh.on_slow_wifi = [&](int time) { if (ui) ui->set_slow_wifi(time); };
         wh.on_unblocked = [&](const std::string& id) {
             phone_book.forget(id);
             refresh_phones();
-            if (ui) ui->show_notice("已从车机蓝牙移除，现在可以重新添加无线手机");
+            if (ui) ui->show_notice(localized("已从车机蓝牙移除，现在可以重新添加无线手机",
+                                              "Removed from the car's Bluetooth. You can now re-add the wireless iPhone."));
         };
         // A phone that is only being charged may play music as well.
         wh.on_now_playing = [&](const NowPlayingInfo& np) {
@@ -704,13 +716,14 @@ int main(int argc, char** argv) {
                 decoder.reset();
                 if (mirror_audio_started.exchange(false, std::memory_order_acq_rel)) audio.on_audio_stopped(100);
             } else if (st == "unplugged") {
-                ui->show_alert("手机已拔出，自动退回 CarPlay");
+                ui->show_alert(localized("手机已拔出，自动退回 CarPlay", "iPhone unplugged. Returning to CarPlay."));
                 want_mirror_mode.store(false, std::memory_order_release);
             }
             if (st == "waiting") ui->set_mirror_state(AppUi::MirrorState::WaitingUsb);
             else if (st == "connecting") ui->set_mirror_state(AppUi::MirrorState::Connecting);
             else if (st == "streaming") ui->set_mirror_state(AppUi::MirrorState::Streaming);
-            else if (st == "trust") ui->show_alert("请解锁 iPhone / iPad，并点「信任」");
+            else if (st == "trust") ui->show_alert(localized("请解锁 iPhone / iPad，并点「信任」",
+                                                            "Unlock your iPhone / iPad and tap “Trust”."));
         };
         qcbs.on_video_config = [&](uint32_t w, uint32_t h, const Bytes& avcc) {
             if (headless || !mirror_active.load(std::memory_order_acquire)) return;
@@ -781,7 +794,8 @@ int main(int argc, char** argv) {
         if (want_m && !cur_m) {
             if (vehicle_state.parked_state() == 0) {
                 want_mirror_mode.store(false, std::memory_order_release);
-                if (ui) ui->show_alert("请先挂入 P 挡再开启有线屏幕镜像");
+                if (ui) ui->show_alert(localized("请先挂入 P 挡再开启有线屏幕镜像",
+                                                 "Shift into Park before starting wired screen mirroring"));
             } else {
                 LOGI(kTag, "switching to P-gear USB QuickTime wired screen mirroring...");
                 mirror_active.store(true, std::memory_order_release);
@@ -818,7 +832,7 @@ int main(int argc, char** argv) {
             arbiter.set_wireless_enabled(saved_wireless);
             usb.set_paused(false);
             if (mirror_auto_exit_alert.exchange(false, std::memory_order_acq_rel) && ui) {
-                ui->show_alert("已离开 P 挡，自动退回 CarPlay");
+                ui->show_alert(localized("已离开 P 挡，自动退回 CarPlay", "Left Park. Returning to CarPlay."));
             }
         }
         const uint64_t now = now_ms();
@@ -839,7 +853,8 @@ int main(int argc, char** argv) {
                         mic_warned = true;
                         LOGE(kTag, "NO MICROPHONE SIGNAL after %llu ms (%s)", static_cast<unsigned long long>(mic.ms),
                              mic.failed ? "cannot be opened" : mic.frames ? "only zeros" : "no data at all");
-                        if (ui) ui->show_alert("没有收到麦克风声音，对方可能听不见你说话");
+                        if (ui) ui->show_alert(localized("没有收到麦克风声音，对方可能听不见你说话",
+                                                         "No microphone audio detected. The other side may not hear you."));
                     }
                 }
             }
@@ -850,7 +865,9 @@ int main(int argc, char** argv) {
             if (call != factory_call) {
                 factory_call = call;
                 LOGW(kTag, "the car's own Bluetooth %s a call during CarPlay", call ? "HAS TAKEN" : "no longer has");
-                if (call && ui) ui->show_alert("电话正在使用车机蓝牙，不是 CarPlay。请在手机通话界面点“音频”，选择 CarPlay");
+                if (call && ui) ui->show_alert(localized(
+                    "电话正在使用车机蓝牙，不是 CarPlay。请在手机通话界面点“音频”，选择 CarPlay",
+                    "The call is using the car's Bluetooth, not CarPlay. In the iPhone call controls, choose CarPlay as the audio output."));
             }
         }
     }

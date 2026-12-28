@@ -52,7 +52,7 @@ public:
         MirrorConnecting,   // USB wired screen mirroring negotiating QuickTime Valeria stream
     };
     enum class Hit {
-        None, OpenSettings, Done, Connection, Size, Layout, Fps, Codec, PairWireless, ConnectWireless, SwitchWifiOn, TogglePhone,
+        None, OpenSettings, Done, Language, Connection, Size, Layout, Fps, Codec, PairWireless, ConnectWireless, SwitchWifiOn, TogglePhone,
         ForgetWired, ForgetWireless, ForgetAll, // index = phone
         ToggleAdvanced, BgRender, MediaPanel, ToggleStatus, Apply, CloseNote, QuickCard, ToggleMirror
     };
@@ -118,6 +118,7 @@ public:
 
     void open_panel();
     void close_panel();
+    bool english() const;
     // True while touches belong to our UI instead of the phone.
     bool wants_touch() const;
     // A touch that begins here is for the message on top of the picture, wherever it goes then.
@@ -143,10 +144,12 @@ private:
         WirelessIssue issue = WirelessIssue::None; // WirelessUnavailable
         bool calling = false;    // WaitingAny: the user asked for it
         bool switching = false;  // WirelessUnavailable, WifiOff: so did they
+        bool english = false;
         bool operator==(const PageView& o) const {
             return w == o.w && h == o.h && page == o.page && pairing == o.pairing &&
                    first_time == o.first_time && notice == o.notice && phone == o.phone && car == o.car &&
-                   on_cable == o.on_cable && calling == o.calling && switching == o.switching && issue == o.issue;
+                   on_cable == o.on_cable && calling == o.calling && switching == o.switching &&
+                   english == o.english && issue == o.issue;
         }
     };
     struct PanelView {
@@ -203,10 +206,10 @@ private:
         int active = 0;
         std::string note;
     };
-    static Steps cable_steps(int active);
-    static Steps pairing_steps(const WirelessStatus& s);
-    static Steps forget_steps(const std::string& phone, const std::string& car, bool on_cable);
-    void draw_alert(const std::string& text, bool button, int win_w, int win_h);
+    static Steps cable_steps(bool english, int active);
+    static Steps pairing_steps(bool english, const WirelessStatus& s);
+    static Steps forget_steps(bool english, const std::string& phone, const std::string& car, bool on_cable);
+    void draw_alert(const std::string& text, bool button, int win_w, int win_h, bool english);
     bool shows_note_locked(uint64_t now) const { return slow_wifi_ != 0 && slow_wifi_ != slow_wifi_closed_ && now >= alert_until_; }
     float draw_steps(Canvas* c, const Steps& steps, float x, float y, float w, float size); // returns the height
     std::vector<HitBox> draw_page(const PageView& v, std::vector<Dot>& anchors); // returns the buttons
@@ -281,6 +284,7 @@ private:
     std::vector<Dot> dot_anchors_;
     bool page_drawn_ = false, panel_drawn_ = false;
     bool quick_drawn_ = false;
+    int quick_drawn_language_ = -1;
     int quick_canvas_w_ = 0, quick_canvas_h_ = 0;
     int quick_mode_ = 0; // 0 = none, 1 = fullscreen->card, 2 = card->mirror, 3 = mirror->exit
     int quick_drawn_mode_ = 0;

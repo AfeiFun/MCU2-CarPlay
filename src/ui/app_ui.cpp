@@ -14,6 +14,7 @@ namespace carplay {
 
 namespace {
 constexpr int kExitPillW = 168; // "退出投屏"
+constexpr int kExitPillWEn = 196; // "Exit mirror"
 constexpr uint64_t kConnectTimeoutMs = 45000; // "connecting" this long is shown as a failure
 constexpr uint64_t kReplugGraceMs = 10000;    // phone away this long while applying = unplugged
 constexpr uint64_t kConfirmMs = 4000;
@@ -37,6 +38,8 @@ constexpr Color kTile = rgb(0x282B37);
 constexpr Color kTilePressed = rgb(0x353949);
 constexpr Color kTileInset = rgb(0x1E202B);
 constexpr Color kLine = rgb(0xFFFFFF, 0.08f);
+
+const char* tr(bool en, const char* zh, const char* english) { return en ? english : zh; }
 
 std::string car_name(const WirelessStatus& s) { return s.car_name.empty() ? "Tesla Model 3" : s.car_name; }
 
@@ -145,7 +148,7 @@ void AppUi::set_wireless(const WirelessStatus& s) {
     const bool pairing_over = wireless_.phase == WirelessPhase::Pairing && s.phase != WirelessPhase::Pairing;
     // Only what the page or the drawer does not say anyway.
     if (pairing_over && s.issue == WirelessIssue::Bluetooth) {
-        notice_ = "蓝牙服务没有响应，请稍后再试";
+        notice_ = tr(saved_.english, "蓝牙服务没有响应，请稍后再试", "Bluetooth is not responding. Try again.");
         notice_until_ = now_ms() + kNoticeMs;
     }
     if (s.phase != WirelessPhase::Waiting) calling_ = false;
@@ -156,14 +159,16 @@ void AppUi::set_wireless(const WirelessStatus& s) {
 void AppUi::wifi_stays_off() {
     std::lock_guard<std::mutex> lk(mu_);
     if (std::exchange(switching_until_, 0) == 0) return;
-    notice_ = "没能打开，请在车机的设置里打开 Wi-Fi";
+    notice_ = tr(saved_.english, "没能打开，请在车机的设置里打开 Wi-Fi",
+                  "Could not turn on Wi-Fi. Enable it in the car's settings.");
     notice_until_ = now_ms() + 2 * kNoticeMs;
 }
 
 void AppUi::call_unanswered() {
     std::lock_guard<std::mutex> lk(mu_);
     if (!std::exchange(calling_, false)) return;
-    notice_ = "没有找到手机，请确认手机蓝牙已打开";
+    notice_ = tr(saved_.english, "没有找到手机，请确认手机蓝牙已打开",
+                  "iPhone not found. Make sure Bluetooth is on.");
     notice_until_ = now_ms() + 2 * kNoticeMs;
 }
 
@@ -227,6 +232,11 @@ void AppUi::open_panel() {
 void AppUi::close_panel() {
     std::lock_guard<std::mutex> lk(mu_);
     close_locked();
+}
+
+bool AppUi::english() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return saved_.english;
 }
 
 void AppUi::close_locked() {
@@ -302,13 +312,14 @@ bool AppUi::interrupts_locked() const {
 std::string AppUi::hint_locked(uint64_t now) const {
     if (!notice_.empty() && now < notice_until_) return notice_;
     if (draft_ == saved_) return {};
-    if (!interrupts_locked()) return "立即生效，不中断连接";
-    if (in_call_) return "通话中，挂断后再应用";
+    const bool en = draft_.english;
+    if (!interrupts_locked()) return tr(en, "立即生效，不中断连接", "Applies immediately without disconnecting");
+    if (in_call_) return tr(en, "通话中，挂断后再应用", "In a call — apply after hanging up");
     if (session_link_ == LinkKind::Wireless && draft_.connection == ConnectionMode::WiredOnly) {
-        return "会断开现在的无线连接";
+        return tr(en, "会断开现在的无线连接", "Will disconnect the current wireless connection");
     }
-    if (phone_connected_locked()) return "画面和声音会短暂中断";
-    return "下次连接手机时生效";
+    if (phone_connected_locked()) return tr(en, "画面和声音会短暂中断", "Video and audio will briefly interrupt");
+    return tr(en, "下次连接手机时生效", "Applies on the next phone connection");
 }
 
 // --- Touch ------------------------------------------------------------------------------------
@@ -414,13 +425,15 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
                 break;
             case Hit::Done: close_locked(); break;
             case Hit::CloseNote: slow_wifi_closed_ = slow_wifi_; break;
+            case Hit::Language: draft_.english = (index == 1); break;
             case Hit::ToggleMirror:
                 mirror_on = (index == 1);
                 todo = Todo::Mirror;
                 break;
             case Hit::QuickCard:
                 if (now < quick_until_) {
-                    if (quick_mode_ == 3 && x < quick_rect_.x + quick_rect_.w - kExitPillW) {
+                    const int exit_w = saved_.english ? kExitPillWEn : kExitPillW;
+                    if (quick_mode_ == 3 && x < quick_rect_.x + quick_rect_.w - exit_w) {
                         mirror_zoom_ = static_cast<MirrorZoom>((static_cast<int>(mirror_zoom_.load()) + 1) % 3);
                         quick_until_ = now + 4000;
                     } else if (quick_mode_ == 3) {
@@ -537,7 +550,7 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
         const uint64_t now = now_ms();
         if (r != ApplyResult::Restarting) applying_ = false;
         if (r == ApplyResult::Failed) {
-            notice_ = "保存失败，请再试一次";
+            notice_ = tr(saved_.english, "保存失败，请再试一次", "Save failed. Try again.");
             notice_until_ = now + kNoticeMs;
             return;
         }
@@ -552,10 +565,11 @@ void AppUi::on_touch(const std::vector<HidTouchContact>& contacts) {
         if (r == ApplyResult::Restarting) {
             close_locked();
         } else if (r == ApplyResult::Applied) {
-            notice_ = "已保存并立即生效";
+            notice_ = tr(saved_.english, "已保存并立即生效", "Saved and applied");
             notice_until_ = now + kNoticeMs;
         } else {
-            notice_ = "已保存，下次连接手机时生效";
+            notice_ = tr(saved_.english, "已保存，下次连接手机时生效",
+                          "Saved. Applies next time the phone connects.");
             notice_until_ = now + kNoticeMs;
         }
     }
@@ -584,15 +598,22 @@ AppUi::PanelView AppUi::panel_view_locked(int w, int h, uint64_t now) const {
     v.can_apply = draft_ != saved_ && (!in_call_ || !interrupts_locked());
     v.mirror_on = mirror_state_ != MirrorState::Off;
     v.hint = hint_locked(now);
-    v.status.push_back({"状态", session_active_ ? "已连接" : (phone_connected_locked() ? "正在连接" : "未连接")});
+    const bool en = draft_.english;
+    const char* connection_state = session_active_ ? tr(en, "已连接", "Connected")
+                                                     : phone_connected_locked() ? tr(en, "正在连接", "Connecting")
+                                                                                : tr(en, "未连接", "Disconnected");
+    v.status.push_back({tr(en, "状态", "Status"), connection_state});
     if (session_active_) {
-        v.status.push_back({"手机", display_name(session_phone_)});
-        v.status.push_back({"连接方式", session_link_ == LinkKind::Wireless ? "无线" : "数据线"});
-        v.status.push_back({"画面", std::to_string(kCanvasWidth) + " × " + std::to_string(kCanvasHeight)});
-        v.status.push_back({"帧率", "最高 " + std::to_string(session_fps_) + " 帧"});
-        v.status.push_back({"视频编码", session_codec_.empty() ? "—" : session_codec_});
+        v.status.push_back({tr(en, "手机", "Phone"), display_name(session_phone_)});
+        v.status.push_back({tr(en, "连接方式", "Link"),
+                            session_link_ == LinkKind::Wireless ? tr(en, "无线", "Wireless") : tr(en, "数据线", "Cable")});
+        v.status.push_back({tr(en, "画面", "Display"), std::to_string(kCanvasWidth) + " × " + std::to_string(kCanvasHeight)});
+        v.status.push_back({tr(en, "帧率", "Frame rate"),
+                            en ? "Up to " + std::to_string(session_fps_) + " fps"
+                               : "最高 " + std::to_string(session_fps_) + " 帧"});
+        v.status.push_back({tr(en, "视频编码", "Codec"), session_codec_.empty() ? "—" : session_codec_});
     }
-    v.status.push_back({"软件版本", CARPLAY_VERSION});
+    v.status.push_back({tr(en, "软件版本", "Software"), CARPLAY_VERSION});
     return v;
 }
 
@@ -626,6 +647,8 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     int quick_mode = 0;
     std::string alert;
     bool note = false;
+    bool alert_en = false;
+    bool quick_en = false;
     RectF pressed_button;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -659,6 +682,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
         quick_visible = has_quick && now < quick_until_;
         page.w = win_w;
         page.h = win_h;
+        page.english = saved_.english;
         page.page = current_page_locked(now);
         if (page.page == Page::WirelessPairing) page.pairing = wireless_;
         page.calling = page.page == Page::WaitingAny && calling_ && now < calling_until_;
@@ -674,7 +698,13 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
         }
         if (now < alert_until_) alert = alert_;
         note = shows_note_locked(now);
-        if (note) alert = "车机连着 2.4G Wi-Fi，CarPlay 可能卡顿。建议换 5G Wi-Fi，或断开当前的 Wi-Fi";
+        if (note) {
+            alert = tr(saved_.english,
+                       "车机连着 2.4G Wi-Fi，CarPlay 可能卡顿。建议换 5G Wi-Fi，或断开当前的 Wi-Fi",
+                       "The car is on 2.4 GHz Wi-Fi; CarPlay may stutter. Use 5 GHz or disconnect the car's Wi-Fi.");
+        }
+        alert_en = saved_.english;
+        quick_en = saved_.english;
         page.first_time = std::none_of(phones_.begin(), phones_.end(),
                                        [](const PairedPhone& p) { return !p.wired_id.empty(); });
         if (!panel_open_ && now < notice_until_) page.notice = notice_;
@@ -686,7 +716,7 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
 
     if (!alert.empty()) {
         if (alert != drawn_alert_ || win_w != drawn_alert_w_ || win_h != drawn_alert_h_) {
-            draw_alert(alert, note, win_w, win_h);
+            draw_alert(alert, note, win_w, win_h, alert_en);
             drawn_alert_ = alert;
             drawn_alert_w_ = win_w;
             drawn_alert_h_ = win_h;
@@ -712,14 +742,15 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
     if (quick_mode != 0) {
         const int zoom = quick_mode == 3 && mirror_landscape_.load() ? static_cast<int>(mirror_zoom_.load()) : -1;
         const int zw = zoom >= 0 ? 118 : 0; // zoom button left of the exit button
-        const int bw = quick_mode == 3 ? kExitPillW + zw : 132;
+        const int exit_w = quick_en ? kExitPillWEn : kExitPillW;
+        const int bw = quick_mode == 3 ? exit_w + zw : 132;
         constexpr int bh = 60;
         const int right = win_w >= 1800 ? (win_w - 100) : (win_w - 28);
         const int bottom = win_h >= 1160 ? (win_h - 16) : (win_h - 18);
         quick_rect = {static_cast<float>(right - bw), static_cast<float>(bottom - bh),
                       static_cast<float>(bw), static_cast<float>(bh)};
         if (!quick_drawn_ || quick_canvas_w_ != bw || quick_canvas_h_ != bh || quick_drawn_mode_ != quick_mode ||
-            quick_drawn_zoom_ != zoom) {
+            quick_drawn_zoom_ != zoom || quick_drawn_language_ != (quick_en ? 1 : 0)) {
             quick_canvas_.resize(bw, bh);
             Canvas& c = quick_canvas_;
             c.reset_clip();
@@ -728,29 +759,31 @@ AppUi::Frame AppUi::prepare(int win_w, int win_h, bool has_video, uint64_t now) 
             c.round_rect_stroke({1, 1, bw - 2.0f, bh - 2.0f}, (bh - 2.0f) / 2.0f, 1.5f, kText.alpha(0.26f));
             if (quick_mode == 3) {
                 if (zoom >= 0) {
-                    static const char* const kZoomNames[] = {"铺满", "视频", "完整"};
+                    static const char* const kZoomZh[] = {"铺满", "视频", "完整"};
+                    static const char* const kZoomEn[] = {"Fill", "Video", "Whole"};
                     c.round_rect_stroke({20, 20, 26, 19}, 4, 2.2f, kAccent);
-                    c.text(font_, kZoomNames[zoom], 56, 38, 22, kText, true);
+                    c.text(font_, (quick_en ? kZoomEn : kZoomZh)[zoom], 56, 38, 22, kText, true);
                     c.line(zw, 16, zw, bh - 16.0f, 1.5f, kText.alpha(0.26f));
                 }
                 c.line(zw + 22, 22, zw + 38, 38, 3.0f, kRed);
                 c.line(zw + 38, 22, zw + 22, 38, 3.0f, kRed);
-                c.text(font_, "退出投屏", zw + 54, 38, 22, kText, true);
+                c.text(font_, tr(quick_en, "退出投屏", "Exit mirror"), zw + 54, 38, 22, kText, true);
             } else if (quick_mode == 2) {
                 c.round_rect_stroke({16, 17, 28, 20}, 4, 2.2f, kAccent);
                 c.line(23, 42, 37, 42, 2.5f, kText.alpha(0.85f));
-                c.text(font_, "投屏", 58, 38, 22, kText, true);
+                c.text(font_, tr(quick_en, "投屏", "Mirror"), 58, 38, 22, kText, true);
             } else {
                 // Two overlapping rounded cards as the shortcut icon, sized like a dock item.
                 c.round_rect_stroke({14, 16, 26, 20}, 5, 2.2f, kText.alpha(0.90f));
                 c.round_rect({21, 22, 26, 20}, 5, kAccent);
-                c.text(font_, "卡片", 58, 38, 22, kText, true);
+                c.text(font_, tr(quick_en, "卡片", "Card"), 58, 38, 22, kText, true);
             }
             quick_drawn_ = true;
             quick_canvas_w_ = bw;
             quick_canvas_h_ = bh;
             quick_drawn_mode_ = quick_mode;
             quick_drawn_zoom_ = zoom;
+            quick_drawn_language_ = quick_en ? 1 : 0;
             out.quick_changed = true;
         }
         if (quick_visible) {
@@ -848,20 +881,44 @@ std::vector<AppUi::HitBox> AppUi::hit_boxes_for_test() const {
 
 // --- Drawing ----------------------------------------------------------------------------------
 
-AppUi::Steps AppUi::cable_steps(int active) {
+AppUi::Steps AppUi::cable_steps(bool english, int active) {
+    if (english) {
+        return {{"Plug your iPhone into the car's USB port",
+                 "Unlock iPhone, tap “Trust”, and enter the passcode",
+                 "CarPlay will appear automatically"},
+                active, ""};
+    }
     return {{"用数据线把手机插到车上的 USB 接口", "解锁手机，点弹窗里的“信任”，再输入锁屏密码", "CarPlay 画面会自动出现"},
             active, ""};
 }
 
-AppUi::Steps AppUi::pairing_steps(const WirelessStatus& s) {
+AppUi::Steps AppUi::pairing_steps(bool english, const WirelessStatus& s) {
+    const int active = s.phase != WirelessPhase::Pairing || s.issue == WirelessIssue::BluetoothStarting ? -1 :
+                       s.passkey.empty() ? 1 : 2;
+    if (english) {
+        return {{"Open Settings > Bluetooth on your iPhone",
+                 "Tap “" + car_name(s) + "”",
+                 "Verify the code and tap Pair"},
+                active,
+                !s.passkey.empty() ? "" :
+                s.phone.empty() ? "If this car is already listed, forget it and select it again"
+                                : "The car's built-in Bluetooth still has: " + s.phone +
+                                  ". To add it, forget it in the car, then forget this car on the iPhone."};
+    }
     return {{"打开手机的“设置”，进入“蓝牙”", "点“" + car_name(s) + "”", "核对配对码，一样就点“配对”"},
-            s.phase != WirelessPhase::Pairing || s.issue == WirelessIssue::BluetoothStarting ? -1 : s.passkey.empty() ? 1 : 2,
+            active,
             !s.passkey.empty() ? "" :
             s.phone.empty() ? "列表里已经有这辆车的话，先忽略此设备，再重新点它"
                             : "车机自带蓝牙里还有：" + s.phone + "。要添加的是其中一台的话，先在车机蓝牙里忘记它，再在手机上忽略这辆车"};
 }
 
-AppUi::Steps AppUi::forget_steps(const std::string& phone, const std::string& car, bool on_cable) {
+AppUi::Steps AppUi::forget_steps(bool english, const std::string& phone, const std::string& car, bool on_cable) {
+    if (english) {
+        return {{"Car: open Bluetooth settings, select “" + phone + "”, and tap Forget",
+                 "iPhone: Settings > Bluetooth, forget “" + car + "”",
+                 on_cable ? "CarPlay will continue automatically when done" : "Then add the wireless iPhone again here"},
+                0, ""};
+    }
     return {{"车机：打开“蓝牙”设置，选“" + phone + "”，点“忘记”",
              "手机：“设置” > “蓝牙”，忽略“" + car + "”",
              on_cable ? "完成后会自动进入 CarPlay，不用拔线" : "完成后，在这里重新添加无线手机"},
@@ -869,7 +926,7 @@ AppUi::Steps AppUi::forget_steps(const std::string& phone, const std::string& ca
 }
 
 // A small card near the top: the phone's picture stays usable around it.
-void AppUi::draw_alert(const std::string& text, bool button, int win_w, int win_h) {
+void AppUi::draw_alert(const std::string& text, bool button, int win_w, int win_h, bool english) {
     const float s = std::clamp(win_h / 1040.0f, 0.6f, 1.25f), size = 27 * s, line_h = size * 1.5f, pad = 26 * s;
     const float max_w = std::min(win_w * 0.86f, 900 * s) - 2 * pad;
     const auto lines = wrap(font_, text, size, max_w);
@@ -891,7 +948,8 @@ void AppUi::draw_alert(const std::string& text, bool button, int win_w, int win_
     if (button) { // to say that it can be closed; a tap anywhere on the message does it
         const float bw = size * 6.5f;
         c.round_rect({(w - bw) / 2, y + gap, bw, button_h}, button_h / 2, kText.alpha(0.14f));
-        c.text(font_, "知道了", w / 2.0f, y + gap + button_h / 2 + size * 0.36f, size, kText, true, Canvas::Align::Center);
+        c.text(font_, tr(english, "知道了", "OK"), w / 2.0f, y + gap + button_h / 2 + size * 0.36f,
+               size, kText, true, Canvas::Align::Center);
     }
 }
 
@@ -949,8 +1007,9 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
     const float pic_w = 520 * k, pic_h = 240 * k;
     const float title_size = (wide ? 56 : 46) * s, detail_size = (wide ? 29 : 27) * s;
     const float line_h = detail_size * 1.55f;
+    const bool en = v.english;
 
-    std::string title = "连接 iPhone", detail, action;
+    std::string title = tr(en, "连接 iPhone", "Connect iPhone"), detail, action;
     std::optional<Steps> steps;
     int action_index = 1;
     Hit action_id = Hit::PairWireless;
@@ -958,110 +1017,134 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
     Hit action2_id = Hit::None;
     switch (v.page) {
         case Page::WaitingUsb:
-            if (v.first_time) steps = cable_steps(0);
-            else detail = "用数据线把手机插到车上的 USB 接口";
+            if (v.first_time) steps = cable_steps(en, 0);
+            else detail = tr(en, "用数据线把手机插到车上的 USB 接口", "Plug your iPhone into the car's USB port");
             break;
         case Page::WaitingTrust:
-            title = "请在手机上点“信任”";
-            steps = cable_steps(1);
+            title = tr(en, "请在手机上点“信任”", "Tap “Trust” on iPhone");
+            steps = cable_steps(en, 1);
             break;
         case Page::Connecting:
-            title = "正在连接";
-            detail = "画面会自动出现，请不要拔线";
+            title = tr(en, "正在连接", "Connecting");
+            detail = tr(en, "画面会自动出现，请不要拔线", "CarPlay will appear automatically. Keep the cable connected.");
             break;
         case Page::Applying:
-            title = "正在应用新设置";
-            detail = "画面会自动恢复，请稍等";
+            title = tr(en, "正在应用新设置", "Applying settings");
+            detail = tr(en, "画面会自动恢复，请稍等", "CarPlay will return shortly.");
             break;
         case Page::Failed:
-            title = "连接失败";
-            detail = "解锁手机看看有没有提示；没有的话，把数据线重新插一次";
+            title = tr(en, "连接失败", "Connection failed");
+            detail = tr(en, "解锁手机看看有没有提示；没有的话，把数据线重新插一次",
+                        "Unlock your iPhone and check for prompts. If none, reconnect the cable.");
             break;
         case Page::WaitingAny:
-            title = v.calling ? "正在呼叫手机…" : "等待 iPhone";
-            detail = "打开手机蓝牙，会自动无线连接；也可以插数据线";
-            action = "立即连接";
+            title = v.calling ? tr(en, "正在呼叫手机…", "Calling iPhone…") : tr(en, "等待 iPhone", "Waiting for iPhone");
+            detail = tr(en, "打开手机蓝牙，会自动无线连接；也可以插数据线",
+                        "Turn on Bluetooth to connect wirelessly, or plug in the cable.");
+            action = tr(en, "立即连接", "Connect now");
             action_index = v.calling ? 0 : 1; // greyed out meanwhile
             action_id = Hit::ConnectWireless;
             break;
         case Page::WaitingBluetooth:
-            title = "等待蓝牙服务";
-            detail = "车机刚唤醒时需要几秒，准备好后会自动连接；也可以插数据线";
+            title = tr(en, "等待蓝牙服务", "Waiting for Bluetooth");
+            detail = tr(en, "车机刚唤醒时需要几秒，准备好后会自动连接；也可以插数据线",
+                        "Bluetooth takes a few seconds after wake. It will connect automatically, or use the cable.");
             break;
         case Page::WirelessNoPhone:
-            detail = "插上数据线就能用；添加无线手机后，以后上车会自动连接";
-            action = "添加无线手机";
+            detail = tr(en, "插上数据线就能用；添加无线手机后，以后上车会自动连接",
+                        "Use the cable now, or add a wireless iPhone for automatic connection.");
+            action = tr(en, "添加无线手机", "Add wireless iPhone");
             break;
         case Page::WirelessPairing:
-            title = v.pairing.passkey.empty() ? "添加无线手机" : "配对码 " + v.pairing.passkey;
+            title = v.pairing.passkey.empty() ? tr(en, "添加无线手机", "Add wireless iPhone")
+                                              : std::string(tr(en, "配对码 ", "Pairing code ")) + v.pairing.passkey;
             if (v.pairing.issue == WirelessIssue::BluetoothStarting) {
-                title = "等待蓝牙服务";
-                detail = "车机的蓝牙准备好后，就可以添加手机";
+                title = tr(en, "等待蓝牙服务", "Waiting for Bluetooth");
+                detail = tr(en, "车机的蓝牙准备好后，就可以添加手机",
+                            "You can add your iPhone once the car's Bluetooth is ready.");
             } else {
-                steps = pairing_steps(v.pairing);
+                steps = pairing_steps(en, v.pairing);
             }
-            action = "取消";
+            action = tr(en, "取消", "Cancel");
             action_index = 0;
             break;
         case Page::WirelessConnecting:
-            title = "正在无线连接";
-            detail = "画面会自动出现；手机上如果有提示，请点允许";
+            title = tr(en, "正在无线连接", "Connecting wirelessly");
+            detail = tr(en, "画面会自动出现；手机上如果有提示，请点允许",
+                        "CarPlay will appear automatically. Approve any prompt on your iPhone.");
             break;
         case Page::WirelessUnavailable:
             switch (v.issue) {
                 case WirelessIssue::WifiOff:
-                    title = v.switching ? "正在打开 Wi-Fi…" : "请打开车机的 Wi-Fi";
-                    detail = "无线 CarPlay 需要打开 Wi-Fi，但不用连接任何网络。打开后会自动继续；也可以插数据线";
-                    action = "打开 Wi-Fi";
+                    title = v.switching ? tr(en, "正在打开 Wi-Fi…", "Turning Wi-Fi on…")
+                                        : tr(en, "请打开车机的 Wi-Fi", "Turn on car Wi-Fi");
+                    detail = tr(en, "无线 CarPlay 需要打开 Wi-Fi，但不用连接任何网络。打开后会自动继续；也可以插数据线",
+                                "Wireless CarPlay needs the car's Wi-Fi on, but no network connection. It will continue automatically, or use the cable.");
+                    action = tr(en, "打开 Wi-Fi", "Turn on Wi-Fi");
                     action_index = v.switching ? 0 : 1;
                     action_id = Hit::SwitchWifiOn;
                     break;
                 case WirelessIssue::PhoneForgot:
-                    title = "需要重新配对";
-                    detail = "“" + font_.fit(display_name(v.phone), detail_size, 360 * s) +
-                             "”上已经没有这辆车的配对。先在 iPhone 的蓝牙里忽略这辆车（如果还在列表里），再点重新配对";
-                    action = "重新配对";
-                    action2 = "再试一次";
+                    title = tr(en, "需要重新配对", "Pairing needed");
+                    if (en) {
+                        detail = "“" + font_.fit(display_name(v.phone), detail_size, 360 * s) +
+                                 "” no longer has this car's pairing. Forget the car in iPhone Bluetooth (if listed), then pair again";
+                    } else {
+                        detail = "“" + font_.fit(display_name(v.phone), detail_size, 360 * s) +
+                                 "”上已经没有这辆车的配对。先在 iPhone 的蓝牙里忽略这辆车（如果还在列表里），再点重新配对";
+                    }
+                    action = tr(en, "重新配对", "Pair again");
+                    action2 = tr(en, "再试一次", "Try again");
                     action2_id = Hit::ConnectWireless;
                     break;
                 case WirelessIssue::NotAllowed:
-                    title = "手机没有允许 CarPlay";
-                    detail = "请在 iPhone 的“设置 → 通用 → CarPlay 车载”里允许这辆车；列表里没有的话，重新配对一次";
-                    action = "再试一次";
+                    title = tr(en, "手机没有允许 CarPlay", "CarPlay not allowed");
+                    detail = tr(en, "请在 iPhone 的“设置 → 通用 → CarPlay 车载”里允许这辆车；列表里没有的话，重新配对一次",
+                                "Allow this car in Settings → General → CarPlay on your iPhone. If it is not listed, pair again.");
+                    action = tr(en, "再试一次", "Try again");
                     action_id = Hit::ConnectWireless;
-                    action2 = "重新配对";
+                    action2 = tr(en, "重新配对", "Pair again");
                     action2_id = Hit::PairWireless;
                     break;
                 case WirelessIssue::Hotspot:
-                    detail = "车机没能创建无线热点。收起后再打开这里会重试；也可以插数据线";
+                    detail = tr(en, "车机没能创建无线热点。收起后再打开这里会重试；也可以插数据线",
+                                "The car could not create a wireless hotspot. Reopen this screen to retry, or use the cable.");
                     break;
                 case WirelessIssue::Bluetooth:
-                    title = "蓝牙服务没有响应";
-                    detail = "恢复后会自动连接；也可以插数据线";
+                    title = tr(en, "蓝牙服务没有响应", "Bluetooth not ready");
+                    detail = tr(en, "恢复后会自动连接；也可以插数据线",
+                                "It will reconnect when ready, or use the cable.");
                     break;
                 default:
-                    detail = "无线暂时不可用，会自动重试；请先用数据线连接";
+                    detail = tr(en, "无线暂时不可用，会自动重试；请先用数据线连接",
+                                "Wireless is temporarily unavailable and will retry. Use the cable for now.");
                     break;
             }
             break;
         case Page::FactoryPaired: {
             const std::string phone = font_.fit(display_name(v.phone), detail_size, 360 * s);
-            title = "请先移除车机蓝牙配对";
-            steps = forget_steps(phone, font_.fit(v.car, detail_size, 360 * s), v.on_cable);
-            detail = "“" + phone + "”还和车机自带的蓝牙配对着，可能让 CarPlay 通话没有声音，或无线连不上";
+            title = tr(en, "请先移除车机蓝牙配对", "Remove car pairing");
+            steps = forget_steps(en, phone, font_.fit(v.car, detail_size, 360 * s), v.on_cable);
+            if (en) {
+                detail = "“" + phone + "” is still paired with the car's built-in Bluetooth, which may break call audio or wireless CarPlay";
+            } else {
+                detail = "“" + phone + "”还和车机自带的蓝牙配对着，可能让 CarPlay 通话没有声音，或无线连不上";
+            }
             break;
         }
         case Page::MirrorWaiting:
-            title = "有线屏幕镜像（仅 P 挡）";
-            detail = "用数据线连接 iPhone，即可 60 帧全屏镜像手机画面与声音";
-            action = "返回 CarPlay";
+            title = tr(en, "有线屏幕镜像（仅 P 挡）", "Wired mirroring (P)");
+            detail = tr(en, "用数据线连接 iPhone，即可 60 帧全屏镜像手机画面与声音",
+                        "Connect your iPhone by cable for 60 fps full-screen mirroring with sound.");
+            action = tr(en, "返回 CarPlay", "Back to CarPlay");
             action_index = 0;
             action_id = Hit::ToggleMirror;
             break;
         case Page::MirrorConnecting:
-            title = "正在启动有线屏幕镜像";
-            detail = "正在握手并拉取 60 帧音视频流，请保持手机解锁、不要拔线";
-            action = "退出镜像";
+            title = tr(en, "正在启动有线屏幕镜像", "Starting mirroring");
+            detail = tr(en, "正在握手并拉取 60 帧音视频流，请保持手机解锁、不要拔线",
+                        "Negotiating a 60 fps audio/video stream. Keep the iPhone unlocked and connected.");
+            action = tr(en, "退出镜像", "Exit mirroring");
             action_index = 0;
             action_id = Hit::ToggleMirror;
             break;
@@ -1199,18 +1282,19 @@ std::vector<AppUi::HitBox> AppUi::draw_page(const PageView& v, std::vector<Dot>&
         }
     }
     const float icon = fs, pad = bh * 0.42f, gap = fs * 0.5f;
-    const float bw = pad * 2 + icon + gap + font_.measure("设置", fs);
+    const char* settings_label = tr(en, "设置", "Settings");
+    const float bw = pad * 2 + icon + gap + font_.measure(settings_label, fs);
     const RectF btn{w - bw - 32 * s, 32 * s, bw, bh};
     const Color fill = rgb(0x262935);
     c.round_rect(btn, bh / 2, fill);
     c.round_rect_stroke(btn, bh / 2, 1.5f, kText.alpha(0.10f));
     draw_sliders_icon(c, btn.x + pad + icon / 2, btn.cy(), icon, kText, fill);
-    c.text(font_, "设置", btn.x + pad + icon + gap, btn.cy() + fs * 0.36f, fs, kText);
+    c.text(font_, settings_label, btn.x + pad + icon + gap, btn.cy() + fs * 0.36f, fs, kText);
     buttons.insert(buttons.begin(), {btn, Hit::OpenSettings, 0, false});
 
     // Waiting-page top-right wired mirror entry right beside the Settings pill.
     const bool in_mirror = v.page == Page::MirrorWaiting || v.page == Page::MirrorConnecting;
-    const char* mlabel = in_mirror ? "退出投屏" : "有线投屏";
+    const char* mlabel = in_mirror ? tr(en, "退出投屏", "Exit mirror") : tr(en, "有线投屏", "Wired mirror");
     const float mbw = pad * 2 + font_.measure(mlabel, fs);
     const RectF mbtn{btn.x - mbw - 16 * s, 32 * s, mbw, bh};
     c.round_rect(mbtn, bh / 2, in_mirror ? rgb(0x3D2630) : fill);
@@ -1251,6 +1335,7 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
     const float w = static_cast<float>(v.w), h = static_cast<float>(v.h);
     const float u = std::clamp(h / 1000.0f, 0.85f, 1.0f);
     const float pad = 30 * u, inner = w - 2 * pad;
+    const bool en = v.draft.english;
     const auto pressed = [&](Hit id, int index) { return v.pressed == id && v.pressed_index == index; };
 
     c.reset_clip();
@@ -1260,10 +1345,10 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
 
     // Header
     const float head_h = 104 * u;
-    c.text(font_, "投屏设置", pad, head_h / 2 + 13 * u, 35 * u, kText, true);
+    c.text(font_, tr(en, "投屏设置", "CarPlay Settings"), pad, head_h / 2 + 13 * u, 35 * u, kText, true);
     const RectF done{w - pad - 104 * u, (head_h - 60 * u) / 2, 104 * u, 60 * u};
     c.round_rect(done, done.h / 2, pressed(Hit::Done, 0) ? kTilePressed : kTile);
-    c.text(font_, "完成", done.cx(), done.cy() + 9 * u, 25 * u, kText, false, Canvas::Align::Center);
+    c.text(font_, tr(en, "完成", "Done"), done.cx(), done.cy() + 9 * u, 25 * u, kText, false, Canvas::Align::Center);
     hits.push_back({done.inset(-10 * u), Hit::Done, 0, false});
 
     // Footer
@@ -1277,7 +1362,7 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
     } else {
         c.round_rect(apply, 22 * u, kTile);
     }
-    c.text(font_, "保存并应用", apply.cx(), apply.cy() + 10 * u, 28 * u,
+    c.text(font_, tr(en, "保存并应用", "Save & Apply"), apply.cx(), apply.cy() + 10 * u, 28 * u,
            v.can_apply ? kText : kText.alpha(0.35f), v.can_apply, Canvas::Align::Center);
     hits.push_back({apply, Hit::Apply, 0, false});
     c.text(font_, v.hint, w / 2, h - foot_h + 34 * u, 20 * u, kTextDim, false, Canvas::Align::Center);
@@ -1321,9 +1406,20 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
         }
         y += 88 * k;
     };
-    section("连接方式");
-    pair(pad, inner, false, Hit::Connection, {0, 1}, v.draft.connection == ConnectionMode::WiredOnly,
-         {"仅有线", "优先有线"}, {"插数据线才连接", "没插线时自动无线"});
+    section(tr(en, "界面语言", "Language"));
+    {
+        const char* names[] = {"中文", "English"};
+        const char* notes[] = {tr(en, "简体中文", "Simplified Chinese"), "English"};
+        pair(pad, inner, false, Hit::Language, {0, 1}, !v.draft.english, names, notes);
+    }
+    y += 24 * u;
+
+    section(tr(en, "连接方式", "Connection"));
+    {
+        const char* names[] = {tr(en, "仅有线", "Wired only"), tr(en, "优先有线", "Prefer wired")};
+        const char* notes[] = {tr(en, "插数据线才连接", "Cable only"), tr(en, "没插线时自动无线", "Wireless when unplugged")};
+        pair(pad, inner, false, Hit::Connection, {0, 1}, v.draft.connection == ConnectionMode::WiredOnly, names, notes);
+    }
     y += 12 * u;
     const auto arrow = [&](float right, float cy, bool open) {
         const float ax = right - 34 * u, d = (open ? -5 : 5) * u;
@@ -1333,7 +1429,7 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
     // While wireless is on, phones are added here: right below the choice, with the guide.
     const bool pairing = v.wireless.phase == WirelessPhase::Pairing;
     if (v.wireless.phase != WirelessPhase::Off && v.session != LinkKind::Wireless) {
-        const Steps steps = pairing_steps(v.wireless);
+        const Steps steps = pairing_steps(en, v.wireless);
         const bool guide = pairing || v.guide_open;
         const float steps_w = inner - 44 * u;
         const RectF r{pad, y, inner, 72 * u + (guide ? draw_steps(nullptr, steps, 0, 0, steps_w, 21 * u) + 22 * u : 0)};
@@ -1344,7 +1440,8 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
         const bool down = pressed(Hit::PairWireless, pairing ? 0 : 1);
         if (!pairing && v.guide_open) c.round_rect(b, b.h / 2, down ? kAccentTo : kAccentFrom, kAccentTo);
         else c.round_rect(b, b.h / 2, down ? rgb(0x4A4F62) : rgb(0x3A3E4E));
-        c.text(font_, pairing ? "取消" : v.guide_open ? "开始" : "添加", b.cx(), b.cy() + 8 * u, 22 * u, kText, false,
+        c.text(font_, pairing ? tr(en, "取消", "Cancel") : v.guide_open ? tr(en, "开始", "Start") : tr(en, "添加", "Add"),
+               b.cx(), b.cy() + 8 * u, 22 * u, kText, false,
                Canvas::Align::Center);
         hits.push_back({{b.x - 12 * u, r.y, b.w + 28 * u, 72 * u}, Hit::PairWireless, pairing ? 0 : 1, true});
         // The phone on the cable is the one most likely meant.
@@ -1352,20 +1449,30 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
                                 std::any_of(v.phones.begin(), v.phones.end(), [&](const PairedPhone& p) {
                                     return p.wired_id == v.wired_in_use && p.wireless_id.empty();
                                 });
-        c.text(font_, pairing ? (v.wireless.issue == WirelessIssue::BluetoothStarting ? "等待蓝牙服务…" : v.wireless.passkey.empty() ? "正在等待手机…" : "配对码 " + v.wireless.passkey)
-                              : this_phone ? "让这台手机也能无线连接" : "添加无线手机",
+        const std::string pair_label =
+            pairing ? (v.wireless.issue == WirelessIssue::BluetoothStarting
+                           ? std::string(tr(en, "等待蓝牙服务…", "Waiting for Bluetooth…"))
+                           : v.wireless.passkey.empty()
+                                 ? std::string(tr(en, "正在等待手机…", "Waiting for iPhone…"))
+                                 : std::string(tr(en, "配对码 ", "Pairing code ")) + v.wireless.passkey)
+                    : this_phone ? std::string(tr(en, "让这台手机也能无线连接", "Add this iPhone wirelessly"))
+                                 : std::string(tr(en, "添加无线手机", "Add wireless iPhone"));
+        c.text(font_, pair_label,
                r.x + 22 * u, r.y + 44 * u, 24 * u, kText);
         if (guide) draw_steps(&c, steps, r.x + 22 * u, r.y + 74 * u, steps_w, 21 * u);
         y = r.bottom();
     } else if (v.draft.connection == ConnectionMode::PreferWired && v.session != LinkKind::Wireless) {
-        c.text(font_, "保存后，可以在这里添加无线手机", pad, y + 20 * u, 20 * u, kTextDim);
+        c.text(font_, tr(en, "保存后，可以在这里添加无线手机", "Save, then add a wireless iPhone here"),
+               pad, y + 20 * u, 20 * u, kTextDim);
         y += 26 * u;
     }
     y += 24 * u;
 
-    section("显示大小");
+    section(tr(en, "显示大小", "Display size"));
     {
-        static const char* kNames[kDisplaySizeLevels] = {"最大", "较大", "适中", "较小", "最小"};
+        static const char* const kNamesZh[kDisplaySizeLevels] = {"最大", "较大", "适中", "较小", "最小"};
+        static const char* const kNamesEn[kDisplaySizeLevels] = {"Largest", "Larger", "Default", "Smaller", "Smallest"};
+        const char* const* names = en ? kNamesEn : kNamesZh;
         const float gap = 10 * u, tw = (inner - gap * (kDisplaySizeLevels - 1)) / kDisplaySizeLevels;
         for (int i = 0; i < kDisplaySizeLevels; ++i) {
             const bool on = v.draft.size_level == i + 1;
@@ -1373,18 +1480,21 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
             tile(r, on, Hit::Size, i + 1);
             const float g = (44 - i * 7) * u;
             c.round_rect({r.cx() - g / 2, r.y + 42 * u - g / 2, g, g}, g * 0.26f, on ? kText : kText.alpha(0.42f));
-            c.text(font_, kNames[i], r.cx(), r.bottom() - 17 * u, 20 * u, on ? kText : kTextDim, false,
+            c.text(font_, names[i], r.cx(), r.bottom() - 17 * u, 20 * u, on ? kText : kTextDim, false,
                    Canvas::Align::Center);
         }
         y += (112 + 24) * u;
     }
 
-    section("显示模式");
-    pair(pad, inner, false, Hit::Layout, {1, 0}, v.draft.fullscreen,
-         {"全屏", "卡片"}, {"最大化显示", "右侧卡片"});
+    section(tr(en, "显示模式", "Layout"));
+    {
+        const char* names[] = {tr(en, "全屏", "Full screen"), tr(en, "卡片", "Card")};
+        const char* notes[] = {tr(en, "最大化显示", "Maximized"), tr(en, "右侧卡片", "Right-side card")};
+        pair(pad, inner, false, Hit::Layout, {1, 0}, v.draft.fullscreen, names, notes);
+    }
     y += 24 * u;
 
-    section("有线屏幕镜像");
+    section(tr(en, "有线屏幕镜像", "Wired mirroring"));
     {
         const RectF r{pad, y, inner, 88 * u};
         const float mbw = 104 * u;
@@ -1398,11 +1508,13 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
         } else {
             c.round_rect(mb, mb.h / 2, down ? kAccentTo : kAccentFrom, kAccentTo);
         }
-        c.text(font_, v.mirror_on ? "退出" : "开启", mb.cx(), mb.cy() + 8 * u, 22 * u, kText, true,
+        c.text(font_, v.mirror_on ? tr(en, "退出", "Stop") : tr(en, "开启", "Start"), mb.cx(), mb.cy() + 8 * u, 22 * u, kText, true,
                Canvas::Align::Center);
-        c.text(font_, v.mirror_on ? "正在镜像手机屏幕" : "P 挡全屏镜像 iPhone",
+        c.text(font_, v.mirror_on ? tr(en, "正在镜像手机屏幕", "Mirroring iPhone screen")
+                                  : tr(en, "P 挡全屏镜像 iPhone", "P-gear fullscreen mirror"),
                r.x + 22 * u, r.y + 39 * u, 24 * u, kText);
-        c.text(font_, v.mirror_on ? "挂离 P 挡或点右侧按钮自动回 CarPlay" : "60 帧有线画质 · 无需拔插数据线",
+        c.text(font_, v.mirror_on ? tr(en, "挂离 P 挡或点右侧按钮自动回 CarPlay", "Leaves P or tap Stop to exit")
+                                  : tr(en, "60 帧有线画质 · 无需拔插数据线", "60 fps wired · No cable replug"),
                r.x + 22 * u, r.y + 68 * u, 18 * u, kTextDim);
         hits.push_back({{mb.x - 12 * u, r.y, mb.w + 28 * u, r.h}, Hit::ToggleMirror, m_idx, true});
         y += (88 + 24) * u;
@@ -1423,18 +1535,26 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
         hits.push_back({head, id, 0, true});
         return r;
     };
-    section("画面帧率");
-    pair(pad, inner, false, Hit::Fps, {60, 30}, v.draft.fps == 60, {"60 帧", "30 帧"}, {"更流畅", "更省资源"});
+    section(tr(en, "画面帧率", "Frame rate"));
+    {
+        const char* names[] = {tr(en, "60 帧", "60 fps"), tr(en, "30 帧", "30 fps")};
+        const char* notes[] = {tr(en, "更流畅", "Smoother"), tr(en, "更省资源", "Lower CPU")};
+        pair(pad, inner, false, Hit::Fps, {60, 30}, v.draft.fps == 60, names, notes);
+    }
     y += 24 * u;
-    section("视频编码");
-    pair(pad, inner, false, Hit::Codec, {0, 1}, !v.draft.hevc, {"H.264", "H.265"}, {"推荐", "实验"});
+    section(tr(en, "视频编码", "Video codec"));
+    {
+        const char* names[] = {"H.264", "H.265"};
+        const char* notes[] = {tr(en, "推荐", "Recommended"), tr(en, "实验", "Experimental")};
+        pair(pad, inner, false, Hit::Codec, {0, 1}, !v.draft.hevc, names, notes);
+    }
     y += 24 * u;
 
-    section("已配对手机");
+    section(tr(en, "已配对手机", "Paired iPhones"));
     if (v.phones.empty()) {
         const RectF r{pad, y, inner, 72 * u};
         c.round_rect(r, 18 * u, kTile);
-        c.text(font_, "还没有配对过手机", r.x + 22 * u, r.cy() + 8 * u, 23 * u, kTextDim);
+        c.text(font_, tr(en, "还没有配对过手机", "No paired iPhones yet"), r.x + 22 * u, r.cy() + 8 * u, 23 * u, kTextDim);
         y += 72 * u;
     }
     for (size_t i = 0; i < v.phones.size(); ++i) {
@@ -1451,16 +1571,24 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
         struct Button { Hit id; const char* label; };
         std::vector<Button> buttons;
         const Forgettable can = forgettable(p, v.wired_in_use, v.wireless_in_use);
-        if (can.wired) buttons.push_back({Hit::ForgetWired, wireless ? "仅忘记有线" : "忘记"});
-        if (can.wireless) buttons.push_back({Hit::ForgetWireless, wired ? "仅忘记无线" : "忘记"});
-        if (can.wired && can.wireless) buttons.push_back({Hit::ForgetAll, "全部忘记"});
+        if (can.wired) buttons.push_back({Hit::ForgetWired, wireless ? tr(en, "仅忘记有线", "Wired only") : tr(en, "忘记", "Forget")});
+        if (can.wireless) buttons.push_back({Hit::ForgetWireless, wired ? tr(en, "仅忘记无线", "Wireless only") : tr(en, "忘记", "Forget")});
+        if (can.wired && can.wireless) buttons.push_back({Hit::ForgetAll, tr(en, "全部忘记", "Forget all")});
         // Always one line below the buttons: they must not move away under a finger that taps twice.
-        std::string note = "忘记后，要重新配对才能再连接";
-        if (open && v.confirm == Hit::ForgetWired) note = "再点一次确认。以后插线要重新点“信任”";
-        else if (open && v.confirm == Hit::ForgetWireless) note = "再点一次确认。以后要重新添加无线";
-        else if (open && v.confirm == Hit::ForgetAll) note = "再点一次确认。有线和无线都要重新配对";
-        else if (wired_used) note = wireless && can.wireless ? "正插着数据线，拔线后才能忘记有线" : "正插着数据线，拔线后才能忘记";
-        else if (wireless_used) note = wired ? "正在无线连接，断开后才能忘记无线" : "正在无线连接，断开后才能忘记";
+        std::string note = tr(en, "忘记后，要重新配对才能再连接", "Re-pair before connecting again");
+        if (open && v.confirm == Hit::ForgetWired) {
+            note = tr(en, "再点一次确认。以后插线要重新点“信任”", "Tap again. Wired will need Trust again");
+        } else if (open && v.confirm == Hit::ForgetWireless) {
+            note = tr(en, "再点一次确认。以后要重新添加无线", "Tap again. Wireless must be re-added");
+        } else if (open && v.confirm == Hit::ForgetAll) {
+            note = tr(en, "再点一次确认。有线和无线都要重新配对", "Tap again. Re-pair both links");
+        } else if (wired_used) {
+            note = wireless && can.wireless ? tr(en, "正插着数据线，拔线后才能忘记有线", "Unplug the cable before forgetting wired")
+                                            : tr(en, "正插着数据线，拔线后才能忘记", "Unplug the cable before forgetting");
+        } else if (wireless_used) {
+            note = wired ? tr(en, "正在无线连接，断开后才能忘记无线", "Disconnect wireless before forgetting it")
+                         : tr(en, "正在无线连接，断开后才能忘记", "Disconnect wireless before forgetting");
+        }
 
         const float head_h = 84 * u, line = 28 * u, button_h = 60 * u;
         const auto lines = open ? wrap(font_, note, 19 * u, inner - 44 * u) : std::vector<std::string>();
@@ -1473,12 +1601,14 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
         arrow(r.right(), head.cy(), open);
         float right = r.right() - 62 * u;
         if (running) {
-            c.text(font_, "正在使用", right, head.cy() + 7 * u, 20 * u, kAccent, false, Canvas::Align::Right);
-            right -= font_.measure("正在使用", 20 * u) + 14 * u;
+            const char* in_use = tr(en, "正在使用", "In use");
+            c.text(font_, in_use, right, head.cy() + 7 * u, 20 * u, kAccent, false, Canvas::Align::Right);
+            right -= font_.measure(in_use, 20 * u) + 14 * u;
         }
         c.text(font_, font_.fit(display_name(p.name), 25 * u, right - r.x - 22 * u), r.x + 22 * u, r.y + 38 * u, 25 * u, kText);
-        std::string links = wired && wireless ? "数据线 · 无线" : wired ? "数据线" : "无线";
-        if (p.name.empty()) links += " · 连接一次后显示名称";
+        std::string links = wired && wireless ? tr(en, "数据线 · 无线", "Cable · Wireless")
+                                                : wired ? tr(en, "数据线", "Cable") : tr(en, "无线", "Wireless");
+        if (p.name.empty()) links += tr(en, " · 连接一次后显示名称", " · Name after first connection");
         c.text(font_, links, r.x + 22 * u, r.y + 67 * u, 18 * u, kTextDim);
         if (open) {
             float ly = r.y + head_h;
@@ -1488,7 +1618,8 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
                 const RectF b{r.x + 22 * u + k * (bw + gap), ly, bw, button_h};
                 const bool confirm = v.confirm == buttons[k].id;
                 c.round_rect(b, 16 * u, confirm ? kRed : pressed(buttons[k].id, index) ? rgb(0x4A4F62) : rgb(0x3A3E4E));
-                c.text(font_, confirm ? "确认忘记" : buttons[k].label, b.cx(), b.cy() + 8 * u, 21 * u, kText, false,
+                c.text(font_, confirm ? tr(en, "确认忘记", "Confirm forget") : buttons[k].label,
+                       b.cx(), b.cy() + 8 * u, 21 * u, kText, false,
                        Canvas::Align::Center);
                 hits.push_back({b, buttons[k].id, index, true});
             }
@@ -1507,8 +1638,9 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
         const Settings def;
         const bool custom = v.draft.bg_render != def.bg_render || v.draft.media_panel != def.media_panel;
         const float label_h = 38 * u, gap = 18 * u;
-        const RectF r = fold_card("高级设置", v.advanced_open, 2 * (label_h + 88 * 0.93f * u + gap) + 4 * u,
-                                  custom ? "已自定义" : "默认", custom ? kAccent : kTextDim, Hit::ToggleAdvanced);
+        const RectF r = fold_card(tr(en, "高级设置", "Advanced"), v.advanced_open, 2 * (label_h + 88 * 0.93f * u + gap) + 4 * u,
+                                  custom ? tr(en, "已自定义", "Customized") : tr(en, "默认", "Default"),
+                                  custom ? kAccent : kTextDim, Hit::ToggleAdvanced);
         if (v.advanced_open) {
             const float x = r.x + 22 * u, width = r.w - 44 * u;
             y += 72 * u;
@@ -1519,17 +1651,20 @@ AppUi::PanelLayout AppUi::draw_panel(const PanelView& v) {
                 pair(x, width, true, id, values, first_on, names, notes);
                 y += gap;
             };
-            option("收起后的画面", Hit::BgRender, {0, 1}, !v.draft.bg_render,
-                   {"暂停刷新", "保持刷新"}, {"推荐", "展开即最新"});
-            option("手机音乐播放时", Hit::MediaPanel, {1, 0}, v.draft.media_panel,
-                   {"接管车机媒体", "同时播放"}, {"会暂停车机音乐", "方向盘不控制手机"});
+            const char* bg_names[] = {tr(en, "暂停刷新", "Pause"), tr(en, "保持刷新", "Keep refreshing")};
+            const char* bg_notes[] = {tr(en, "推荐", "Recommended"), tr(en, "展开即最新", "Instant when opened")};
+            option(tr(en, "收起后的画面", "When minimized"), Hit::BgRender, {0, 1}, !v.draft.bg_render, bg_names, bg_notes);
+            const char* media_names[] = {tr(en, "接管车机媒体", "Take over car media"), tr(en, "同时播放", "Play alongside")};
+            const char* media_notes[] = {tr(en, "会暂停车机音乐", "Pauses car music"), tr(en, "方向盘不控制手机", "Keys stay on car media")};
+            option(tr(en, "手机音乐播放时", "iPhone music playback"), Hit::MediaPanel, {1, 0}, v.draft.media_panel,
+                   media_names, media_notes);
         }
         y = out.advanced_bottom = r.bottom() + 14 * u;
     }
 
     {
         const float row = 44 * u;
-        const RectF r = fold_card("连接状态", v.status_open, row * v.status.size() + 12 * u, v.status[0].second,
+        const RectF r = fold_card(tr(en, "连接状态", "Connection status"), v.status_open, row * v.status.size() + 12 * u, v.status[0].second,
                                   kTextDim, Hit::ToggleStatus);
         if (v.status_open) {
             float ry = r.y + 72 * u;

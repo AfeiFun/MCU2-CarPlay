@@ -42,7 +42,7 @@
 - H.264 VA-API 解码 + EGL 直合成，尽量降低 CPU 与内存占用。
 - 触控、音乐、通话、Siri 麦克风；麦克风静音或电话误走车机原厂蓝牙时会给出提示。
 - 左侧原厂媒体卡片可显示歌名和封面，方向盘可切歌；可在设置中关闭接管，与车机原厂媒体共存。
-- 车机应用菜单中的原生 CarPlay 图标与中文设置面板。
+- 车机应用菜单中的原生 CarPlay 图标，以及支持简体中文 / English 切换的设置面板。
 
 ### 全屏布局与快捷操作
 
@@ -218,10 +218,11 @@ iPhone 只接受能出示有效 MFi 配件证书并用对应私钥完成签名�
 
 ### 投屏设置
 
-点击界面右上角“设置”打开中文设置抽屉，点击“保存并应用”后生效。主要选项：
+点击界面右上角“设置”打开设置抽屉，可切换简体中文 / English 界面；修改后点击“保存并应用”生效。主要选项：
 
 | 设置项 | 选项与说明 |
 |---|---|
+| 界面语言 | 简体中文 / English，默认简体中文；保存后立即切换界面 |
 | 连接方式 | **仅有线**（默认） / **优先有线**（没插线时自动无线） |
 | 显示大小 | 最大、较大、适中（默认）、较小、最小；改变后手机会重新协商画面尺寸 |
 | 显示模式 | **全屏**（默认，最大化窗口） / **卡片**（右侧卡片）；自动同步为 WebApp 默认打开模式 |
@@ -458,6 +459,7 @@ Key additions in this repository:
 - Experimental P-gear USB QuickTime wired screen mirroring over the same cable, including 60 fps video, 48 kHz audio, portrait/landscape fitting, aspect-ratio modes, and automatic recovery after unplugging.
 - Day/night synchronization with the Tesla DataValues through AirPlay `setNightMode`.
 - Fixes for mirror audio clock drift/crackle, viewport scaling, and stuck input after disconnecting the phone.
+- Simplified Chinese and English UI, switchable from the settings drawer and saved to `settings.properties`.
 
 Wired CarPlay is the default; wireless CarPlay remains experimental. Root and SSH access to the head unit are required, and MFi credentials are **not** included. Build on Ubuntu 24.04 x86_64 with FFmpeg 6 and glibc 2.41, then install with `deploy/install-to-car.sh` or `deploy/package.sh`. See the Chinese sections above for full installation, usage, safety, and troubleshooting instructions.
 

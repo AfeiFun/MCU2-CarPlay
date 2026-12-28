@@ -20,6 +20,7 @@ struct Settings {
     bool fullscreen = true; // maximized Tesla window; false = right-side card
     bool bg_render = false;  // keep refreshing offscreen composite window at ~4 FPS while collapsed
     bool media_panel = true; // claim left media card & steering controls (false = coexist freely with car media)
+    bool english = false;    // UI language: false = 简体中文, true = English
 
     bool needs_reconnect(const Settings& o) const {
         return size_level != o.size_level || fps != o.fps || hevc != o.hevc;
@@ -27,7 +28,8 @@ struct Settings {
 
     bool operator==(const Settings& o) const {
         return connection == o.connection && size_level == o.size_level && fps == o.fps && hevc == o.hevc &&
-               fullscreen == o.fullscreen && bg_render == o.bg_render && media_panel == o.media_panel;
+               fullscreen == o.fullscreen && bg_render == o.bg_render && media_panel == o.media_panel &&
+               english == o.english;
     }
     bool operator!=(const Settings& o) const { return !(*this == o); }
 };

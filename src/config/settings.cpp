@@ -72,6 +72,9 @@ Settings load_settings(const std::string& path) {
         } else if (key == "media_panel") {
             if (val == "on" || val == "1" || val == "true") s.media_panel = true;
             else if (val == "off" || val == "0" || val == "false") s.media_panel = false;
+        } else if (key == "language") {
+            if (val == "en" || val == "english") s.english = true;
+            else if (val == "zh" || val == "zh-cn" || val == "chinese") s.english = false;
         }
     }
     return s;
@@ -86,6 +89,7 @@ bool save_settings(const std::string& path, const Settings& s) {
     out += std::string("fullscreen=") + (s.fullscreen ? "on" : "off") + "\n";
     out += std::string("bg_render=") + (s.bg_render ? "on" : "off") + "\n";
     out += std::string("media_panel=") + (s.media_panel ? "on" : "off") + "\n";
+    out += std::string("language=") + (s.english ? "en" : "zh") + "\n";
     return write_file_atomic(path, out);
 }
 

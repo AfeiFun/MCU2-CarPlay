@@ -57,6 +57,7 @@ void test_settings_store() {
     s.hevc = true;
     s.bg_render = true;
     s.media_panel = false;
+    s.english = true;
     CHECK(save_settings(path, s));
     CHECK(load_settings(path) == s);
     CHECK(!s.needs_reconnect(s));
@@ -72,9 +73,14 @@ void test_settings_store() {
     CHECK(load_settings(path) == Settings{});
     write_text(path, "fps=30\n");
     CHECK(load_settings(path).fps == 30 && load_settings(path).size_level == kDefaultDisplaySize);
+    write_text(path, "language=en\n");
+    CHECK(load_settings(path).english);
+    write_text(path, "language=zh\n");
+    CHECK(!load_settings(path).english);
     // Level numbers from before the sizes were redefined are not carried over; the rest is.
-    write_text(path, "connection=auto\ndisplay_size=2\nfps=30\ncodec=h265\nbg_render=on\nmedia_panel=off\n");
+    write_text(path, "connection=auto\ndisplay_size=2\nfps=30\ncodec=h265\nbg_render=on\nmedia_panel=off\nlanguage=fr\n");
     s.size_level = kDefaultDisplaySize;
+    s.english = false;
     CHECK(load_settings(path) == s);
     CHECK(!save_settings(dir + "/missing/settings.properties", s));
     CHECK(std::system(("rm -rf " + dir).c_str()) == 0);
@@ -474,7 +480,7 @@ void test_drawer_over_video() {
     CHECK(!f.page && f.panel);
     // The phone in use cannot be forgotten; others need a second tap.
     const float top = x.find(Hit::Size, 1).y;
-    x.drag(x.find(Hit::Size, 4).cx(), 700, 450); // the list starts below the fold
+    x.drag(x.find(Hit::Size, 4).cx(), 760, 150); // the list starts below the fold
     const auto forget_buttons = [&] {
         int n = 0;
         for (const auto& b : x.ui.hit_boxes_for_test()) n += b.id == Hit::ForgetWired || b.id == Hit::ForgetWireless || b.id == Hit::ForgetAll;
@@ -506,6 +512,7 @@ void test_drawer_over_video() {
     CHECK((x.forgotten == std::vector<std::string>{"B|bt:B", "|bt:B", "B|"}));
     x.tap(Hit::TogglePhone, 1);
     x.drag(x.find(Hit::Fps, 60).cx(), 300, 1000);
+    x.drag(x.find(Hit::Fps, 60).cx(), 300, 1000);
     x.tap(Hit::Size, 2);
     x.drag(x.find(Hit::Size, 4).cx(), 700, 450);
     x.drag(x.find(Hit::Size, 4).cx(), 450, 900);
@@ -513,12 +520,13 @@ void test_drawer_over_video() {
 
     // Scrolling: a drag moves the list and is not a tap.
     const float before = x.find(Hit::Size, 1).y;
-    x.drag(x.find(Hit::Size, 4).cx(), 700, 300);
+    x.drag(x.find(Hit::Size, 4).cx(), 820, 40);
     const float scrolled = x.find(Hit::Size, 1).y;
     CHECK(scrolled < before - 50);
     x.tap(Hit::ToggleStatus); // opens and scrolls the details into view
     CHECK(x.find(Hit::Size, 1).y < scrolled - 100);
     save_shot("drawer-status", x.settle(), x.w, x.h);
+    x.drag(x.find(Hit::Size, 4).cx(), 200, 900);
     x.drag(x.find(Hit::Size, 4).cx(), 200, 900);
     CHECK(x.find(Hit::Size, 1).y == before);
 
@@ -586,7 +594,7 @@ void test_drawer_over_video() {
     x.ui.open_panel();
     f = x.settle();
     CHECK(x.find(Hit::BgRender, 1).w == 0 && x.find(Hit::MediaPanel, 0).w == 0);
-    x.drag(x.find(Hit::Size, 4).cx(), 700, 300); // scroll down to bring Advanced card into view
+    x.drag(x.find(Hit::Size, 4).cx(), 800, 100); // scroll down to bring Advanced card into view
     x.tap(Hit::ToggleAdvanced);
     f = x.settle();
     CHECK(x.find(Hit::BgRender, 1).w >= 60 && x.find(Hit::BgRender, 1).h >= 48);
@@ -659,6 +667,7 @@ void test_short_lived_messages() {
             x.ui.on_touch({x.contact(r.cx(), r.cy(), false)});
             return frame();
         };
+        x.drag(x.find(Hit::Size, 4).cx(), 800, 100);
         tap(Hit::TogglePhone);
         frame();
         const RectF at = x.find(h, 0);
@@ -955,7 +964,7 @@ void test_connection_mode() {
     x.video = true;
     x.settle();
     CHECK(x.find(Hit::PairWireless, 1).w == 0);
-    x.drag(x.find(Hit::Size, 4).cx(), 700, 450);
+    x.drag(x.find(Hit::Size, 4).cx(), 800, 100);
     x.tap(Hit::TogglePhone, 0);
     CHECK(x.find(Hit::ForgetWired, 0).w > 0 && x.find(Hit::ForgetWireless, 0).w == 0 && x.find(Hit::ForgetAll, 0).w == 0);
     save_shot("drawer-phone-wireless", x.settle(), x.w, x.h);
@@ -993,6 +1002,29 @@ void test_connection_mode() {
     std::printf("[PASS] test_connection_mode\n");
 }
 
+void test_ui_language() {
+    Harness x(1920, 1040);
+    x.result = ApplyResult::Applied;
+    x.settle();
+    x.ui.open_panel();
+    x.settle();
+    CHECK(x.find(Hit::Language, 0).w > 0 && x.find(Hit::Language, 1).w > 0);
+    x.tap(Hit::Language, 1);
+    x.tap(Hit::Apply);
+    CHECK(x.applied.size() == 1 && x.applied.back().english);
+    CHECK(x.ui.english());
+    save_shot("drawer-english", x.settle(), x.w, x.h);
+    x.tap(Hit::Done);
+    save_shot("page-english", x.settle(), x.w, x.h);
+    x.tap(Hit::OpenSettings);
+    // The English drawer remains fully interactive and can switch back.
+    x.tap(Hit::Language, 0);
+    x.tap(Hit::Apply);
+    CHECK(x.applied.size() == 2 && !x.applied.back().english);
+    CHECK(!x.ui.english());
+    std::printf("[PASS] test_ui_language\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1008,6 +1040,7 @@ int main(int argc, char** argv) {
     test_drawer_over_video();
     test_short_lived_messages();
     test_connection_mode();
+    test_ui_language();
     test_alert();
     test_slow_wifi_note();
     test_switch_wifi_on();

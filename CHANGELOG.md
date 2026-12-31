@@ -4,7 +4,7 @@
 
 ### 新增
 
-- **Mac 副屏（实验性）**：车机可以当作 Apple 芯片 Mac 的扩展显示器，用一根数据线连接，也可以走 Tailscale。需要在 Mac 上安装 `mac/` 里的 CarDisplay。Tailscale 连接和硬件解码已在车上测过，**数据线还没有在车上测过**。
+- **Mac 副屏（实验性）**：车机可以当作 Apple 芯片 Mac 的扩展显示器，用一根数据线连接，也可以走 Tailscale。需要在 Mac 上安装 `mac/` 里的 CarDisplay，它的界面支持中英文。数据线和 Tailscale 都已在一台 2019 款 Model 3 上测过。
 
 ## 0.9.4-rc.1 - 2026-12-26
 

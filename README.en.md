@@ -247,7 +247,7 @@ Changing display size, frame rate, or codec reconnects the phone; switching full
 
 - **Full-screen CarPlay**: the "Card" pill is shown in the bottom-right corner for about 4 seconds. After it hides, tap the original bottom-right position to show it again, then tap it to switch to the card layout and save the preference.
 - **Card CarPlay**: the "Mirror" entry is hidden by default. Tap the bottom-right corner to reveal it, then tap it to enter P-gear wired screen mirroring.
-- **During mirroring**: tap the picture to show "Exit mirroring" and, in landscape, the display mode button. They hide after about 4 seconds. Tap the picture again to change display mode.
+- **During mirroring**: tap the picture to show "Exit mirror" and, in landscape, the display mode button. They hide after about 4 seconds. Tap the picture again to change display mode.
 - Shortcut positions avoid Tesla's bottom bar and align horizontally with the CarPlay dock row.
 
 ### P-gear USB wired screen mirroring
@@ -272,11 +272,11 @@ Once mirroring starts, the program pauses USB CarPlay and wireless workflows, re
 - **Landscape · Whole**: preserves the entire landscape phone screen;
 - **Landscape · Fill**: fills 1920×1200 and crops part of the content on the sides.
 
-In landscape, the "Video / Whole / Fill" button cycles in that order to the left of "Exit mirroring". Exiting mirroring or restarting the program returns to the default "Video" mode.
+In landscape, the "Video / Whole / Fill" button cycles in that order to the left of "Exit mirror". Exiting mirroring or restarting the program returns to the default "Video" mode.
 
 Ways to exit:
 
-- Tap the picture, then tap "Exit mirroring" in the bottom-right corner;
+- Tap the picture, then tap "Exit mirror" in the bottom-right corner;
 - Open settings and tap "Exit";
 - Leave P gear (only when a non-P gear is successfully read);
 - Unplug the phone for more than 3 seconds.
@@ -292,7 +292,7 @@ Single-iPhone mirroring, portrait/landscape switching, pause/resume audio, and u
 
 ### Using the car as a Mac display (experimental)
 
-> The connection over Tailscale and hardware decoding have been verified in one car. **It has not been verified with a real cable**, nor has the picture been seen on the center screen.
+> Picture, touch, sound and unplug recovery have been verified over a cable in one 2019 Model 3: mostly 50–60 fps with the full 1920×1200 screen scrolling, about 17 ms of delay. Other cars and Macs have not been verified.
 
 You need an Apple silicon Mac (macOS 14 or later), the full Xcode, and a USB-A to USB-C **data** cable.
 
@@ -304,13 +304,13 @@ mac/build.sh              # installs to /Applications; pass another folder if yo
 open /Applications/CarDisplay.app
 ```
 
-3. Allow Screen Recording when asked, and Accessibility if you want to control the Mac by touch. Without a fixed signing certificate you have to allow them again after every build; set `SIGN_IDENTITY` to use one.
+3. Allow Screen Recording when asked, then **quit and reopen CarDisplay**, or the car stays on the waiting screen. Allow Accessibility as well if you want to control the Mac by touch. Without a fixed signing certificate you have to allow them again after every build; set `SIGN_IDENTITY` to use one.
 4. With the vehicle in P gear, connect the Mac to the car's USB port and open "Mirror" on the head unit. Whichever of the iPhone and the Mac connects first is shown.
 5. The car appears as a display named Tesla. Arrange it in the macOS Displays settings.
 
-Text size, sound, and touch are in the menu bar icon. Touch gestures: tap, double tap, drag, long press for a right click, and two fingers to scroll. If the menu says "USB network is up but has no address", choose "Repair USB Network…".
+Text size, sound, touch, and the language (Simplified Chinese or English, same as the system by default) are in the menu bar icon. Touch gestures: tap, double tap, drag, long press for a right click, and two fingers to scroll. If the menu says "USB network is up but has no address", choose "Repair USB Network…".
 
-To leave, tap "Exit mirroring" in the bottom-right corner of the car's screen or disconnect from the Mac's menu. Unplugging returns to CarPlay after about 3 seconds, and leaving P gear also ends the session.
+To leave, tap "Exit mirror" in the bottom-right corner of the car's screen or disconnect from the Mac's menu. Unplugging returns to CarPlay after about 3 seconds, and leaving P gear also ends the session.
 
 **Without a cable**: sign the head unit and the Mac in to the same Tailscale account and enter the car's `100.x.y.z` address under "Connect over Tailscale…" (not its name: proxy apps on the Mac may resolve it wrongly). The head unit only listens on its loopback address and opens no port to Wi-Fi or cellular, but **any device in the tailnet that may reach the car can connect**.
 
@@ -441,7 +441,7 @@ Wireless implementations in 0.9.1 and earlier may cause this problem; update and
 
 **Cannot enter or exit wired mirroring**
 
-Confirm the vehicle is in P gear, the phone is unlocked, and the cable is connected; tap the picture to make "Exit mirroring" appear again. If it is still unresponsive, restart `carplayd` (settings and pairings are preserved).
+Confirm the vehicle is in P gear, the phone is unlocked, and the cable is connected; tap the picture to make "Exit mirror" appear again. If it is still unresponsive, restart `carplayd` (settings and pairings are preserved).
 
 **Want to return to the previous version**
 
@@ -454,7 +454,7 @@ Copy `/home/thirdparty/carplay/previous/bin` and `previous/scripts` back to `/ho
 - Wireless CarPlay calls, Siri, sleep/wake, and complex network switching have not been thoroughly verified.
 - The P-gear interlock depends on `/usr/local/bin/lv` reading `VAPI_shiftState` / `VAPI_gear`. If the vehicle is not powered or the read fails, it may return unknown and allow mirroring; it cannot replace driver judgment.
 - iPad USB mirroring has not been verified.
-- The cable connection of the Mac display has not been verified in a car. Through a Tailscale relay the delay is about 0.5 seconds, good for static content only. Apple silicon only. It relies on a private macOS virtual display interface that system updates may break. Copy-protected video shows as black.
+- The Mac display has been verified in one car only. Through a Tailscale relay the delay is about 0.5 seconds, good for static content only. Apple silicon only. It relies on a private macOS virtual display interface that system updates may break. Copy-protected video shows as black.
 - Wired mirroring uses a private USB QuickTime protocol; future iOS or head-unit firmware updates may break compatibility.
 - Mirroring audio handling covers pause/resume, clock drift, and buffer overflow, but not every exceptional network/audio scenario.
 

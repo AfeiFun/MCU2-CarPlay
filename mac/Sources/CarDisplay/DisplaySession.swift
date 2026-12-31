@@ -65,6 +65,11 @@ final class DisplaySession: @unchecked Sendable {
 
     func start() {
         queue.async { [self] in
+            // 一打开就申请，不要等到连上车机
+            if !CGPreflightScreenCaptureAccess() {
+                askedForRecording = true
+                CGRequestScreenCaptureAccess()
+            }
             let t = DispatchSource.makeTimerSource(queue: queue)
             t.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(10))
             t.setEventHandler { [weak self] in self?.tick() }

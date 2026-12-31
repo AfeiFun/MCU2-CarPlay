@@ -3,9 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>zh_CN</string>
+	<string>en</string>
 	<key>CFBundleExecutable</key>
 	<string>CarDisplay</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.afeifun.cardisplay</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -23,6 +25,6 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>通过 USB 数据线形成的网络连接车机。Connects to the car over the network that the USB cable forms.</string>
+	<string>Connects to the car over the network that the USB cable forms.</string>
 </dict>
 </plist>

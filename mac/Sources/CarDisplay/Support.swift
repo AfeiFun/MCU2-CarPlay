@@ -3,9 +3,13 @@ import os
 
 let log = Logger(subsystem: "io.github.afeifun.cardisplay", category: "main")
 
-/// 界面只有中英文两种，跟随系统语言。
+/// 界面只有中英文两种，默认跟随系统语言，也可以在菜单里指定。
 func L(_ zh: String, _ en: String) -> String {
-    Locale.preferredLanguages.first?.hasPrefix("zh") == true ? zh : en
+    switch Prefs.language {
+    case .system: Locale.preferredLanguages.first?.hasPrefix("zh") == true ? zh : en
+    case .chinese: zh
+    case .english: en
+    }
 }
 
 /// 单调时钟，秒。
@@ -13,6 +17,22 @@ func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
 
 enum Prefs {
     private static let d = UserDefaults.standard
+
+    enum Language: String, CaseIterable {
+        case system, chinese = "zh", english = "en"
+        var title: String {
+            switch self {
+            case .system: L("跟随系统", "Same as System")
+            case .chinese: "简体中文"
+            case .english: "English"
+            }
+        }
+    }
+
+    static var language: Language {
+        get { d.string(forKey: "language").flatMap(Language.init) ?? .system }
+        set { d.set(newValue.rawValue, forKey: "language") }
+    }
 
     enum TextSize: String, CaseIterable {
         case standard, larger, largest

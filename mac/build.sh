@@ -14,9 +14,10 @@ BIN="$(swift build -c release --arch arm64 --show-bin-path)/CarDisplay"
 
 pkill -x CarDisplay 2>/dev/null && sleep 1 || true
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/CarDisplay"
 cp Info.plist "$APP/Contents/Info.plist"
+cp -R Resources/AppIcon.icns Resources/*.lproj "$APP/Contents/Resources/"
 # 应用能录屏、能控制鼠标，开启 Hardened Runtime 防止其他程序注入代码借用这些权限
 codesign --force --options runtime --sign "$IDENTITY" "$APP"
 echo "$APP"

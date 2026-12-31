@@ -28,9 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         status = s
         var streaming = false
         if case .streaming = s { streaming = true }
-        let image = NSImage(systemSymbolName: streaming ? "car.fill" : "car", accessibilityDescription: "CarDisplay")
-        image?.isTemplate = true
-        item.button?.image = image
+        item.button?.image = StatusIcon.image(active: streaming)
         if menu.highlightedItem == nil { rebuild() } // 正在选菜单时不要换掉它
     }
 
@@ -66,6 +64,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let remote = Prefs.remoteHost
         add(remote.isEmpty ? L("通过 Tailscale 连接…", "Connect over Tailscale…")
                            : L("Tailscale：\(remote)…", "Tailscale: \(remote)…"), #selector(editRemote))
+        let languages = NSMenu()
+        for language in Prefs.Language.allCases {
+            let i = NSMenuItem(title: language.title, action: #selector(chooseLanguage), keyEquivalent: "")
+            i.target = self
+            i.representedObject = language.rawValue
+            i.state = language == Prefs.language ? .on : .off
+            languages.addItem(i)
+        }
+        // 两种文字都写上：选错语言后也找得回来
+        add("语言 / Language", nil, enabled: true).submenu = languages
         menu.addItem(.separator())
         add(status == .paused ? L("开始连接", "Connect") : L("断开并暂停", "Disconnect"), #selector(togglePause))
         add(L("退出", "Quit"), #selector(NSApplication.terminate), target: NSApp)
@@ -112,6 +120,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let raw = sender.representedObject as? String, let size = Prefs.TextSize(rawValue: raw), size != Prefs.textSize else { return }
         Prefs.textSize = size
         session.settingsChanged(reconnect: false)
+    }
+
+    @objc private func chooseLanguage(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let language = Prefs.Language(rawValue: raw) else { return }
+        Prefs.language = language // 菜单每次打开都会重建
     }
 
     @objc private func toggleAudio() {

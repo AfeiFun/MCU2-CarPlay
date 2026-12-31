@@ -63,10 +63,22 @@ A native CarPlay receiver running directly on a Tesla Intel MCU2 head unit. An i
 - Portrait video is always shown in full. Landscape defaults to "Video" mode; tap the screen to reveal the shortcut bar and switch between "Video / Whole / Fill".
 - Mirroring exits automatically when you leave P gear (when gear state can be read), unplug the phone for more than 3 seconds, or choose to exit.
 - After unplugging, the remaining picture and audio are cleared immediately. Reconnecting within 3 seconds resumes mirroring.
+- While mirroring, the iPhone status bar always shows 9:41 and a full battery. This is the demo mode that iOS enters by itself during USB screen capture. The phone's real time and battery are unaffected, and the normal status bar returns after mirroring ends.
 
 > **The gear interlock is not an absolute guarantee**: the code only blocks entry when a non-P gear is explicitly detected and exits when it reads that the vehicle has left P gear. If the vehicle is not powered or gear state cannot be read, it falls back to the older permissive behavior. **Exit mirroring manually before driving; do not rely on the automatic interlock.**
 
 ### Mac as an extra display (experimental)
+
+<table>
+<tr>
+<td width="50%"><img src="assets/screenshots/mac-display-drag.webp" alt="Dragging a browser window from a MacBook onto the car's screen"></td>
+<td width="50%"><img src="assets/screenshots/mac-display-touch.webp" alt="Scrolling a page and opening a folder on the car's screen"></td>
+</tr>
+<tr>
+<td align="center">Drag a window from the Mac to the car</td>
+<td align="center">Control the Mac by touching the car's screen</td>
+</tr>
+</table>
 
 - The head unit can act as an extended display for an Apple silicon Mac: one data cable to the car's USB port and the CarDisplay menu bar app on the Mac. No capture card needed.
 - Three text sizes, touch control of the Mac, and optional sound in the car. Without a cable it can connect over Tailscale.

@@ -63,10 +63,22 @@
 - 竖屏始终完整显示；横屏默认“视频”模式，可在画面上点出快捷条后切换“视频 / 完整 / 铺满”。
 - 退出镜像、离开 P 挡（能读到挡位时）或拔线超过 3 秒时自动回到 CarPlay。
 - 拔线后会立即清除残留画面和声音；3 秒内重新接上则继续投屏。
+- 镜像期间，iPhone 状态栏固定显示 9:41 和满电。这是 iOS 在 USB 录屏时自动进入的演示模式，手机的实际时间和电量不受影响，退出镜像后恢复。
 
 > **挡位限制不是绝对保证**：代码只在明确读到非 P 挡时阻止进入，并在读到离开 P 挡时自动退出；如果车辆未上电或读不到挡位，会按旧逻辑放行。**开车前请手动退出投屏，不要依赖自动联锁。**
 
 ### Mac 副屏（实验性）
+
+<table>
+<tr>
+<td width="50%"><img src="assets/screenshots/mac-display-drag.webp" alt="把浏览器窗口从 MacBook 拖到车机屏幕"></td>
+<td width="50%"><img src="assets/screenshots/mac-display-touch.webp" alt="在车机屏幕上滑动网页并点开文件夹"></td>
+</tr>
+<tr>
+<td align="center">把窗口从 Mac 拖到车机</td>
+<td align="center">在车机上直接触屏操作 Mac</td>
+</tr>
+</table>
 
 - 车机可以当作 Apple 芯片 Mac 的扩展显示器：一根数据线接车机 USB 口，Mac 上运行菜单栏应用 CarDisplay，不需要采集卡。
 - 支持三档文字大小、触屏操作 Mac、声音从车机播放；没有数据线时可经 Tailscale 连接。
